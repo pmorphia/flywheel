@@ -2390,6 +2390,8 @@ end
             }
             static const std::set<std::string> arithmetic = {"+", "-", "*", "/", "//", "%",
                                                              "<", "<=", ">", ">=", ":", "**"};
+            if (op == ":" && builtinVector(a.t.name))
+                error("the cells between two vectors are a range, a..b, not a:b");
             if (arithmetic.count(op))
                 error(std::string(a.t.structure() ? "struct " : "class ") + displayName(a.t.name) +
                       " does not define operator " + op +
@@ -3365,6 +3367,8 @@ end
         return convert(x, to);
     }
     Val preludeCall(const std::string &name, std::vector<Val> args, Ty expected = Ty{});
+    std::optional<Val> rangeOperator(const std::string &op, Val a, Val c);
+    void forEach(Stmt &s, Val array);
     std::optional<Val> sliceIndex(Val obj, Expr &position);
     uint64_t hiddenCount = 0;
     Val constructorValue(const std::string &className, Ty to);
@@ -4727,8 +4731,8 @@ Val Compiler::valueOf(Expr &e, Ty expected) {
         }
         auto c = value(*e.args[1]);
         if (e.text == ".." || e.text == "..<") {
-            if (!a.t.integer() || !c.t.integer())
-                error("range endpoints must be integers");
+            if (auto range = rangeOperator(e.text, a, c))
+                return *range;
             a = convert(a, Ty{"i64"});
             c = convert(c, Ty{"i64"});
             return {objectCall("fw_tuple_range", {frame, a.v, c.v, i64(e.text == ".." ? 1 : 0)}),
@@ -6693,8 +6697,8 @@ void Compiler::statementOf(Stmt &s) {
         // `for i in a..b` counts in a register; no list of numbers is built.
         auto from = value(*s.expr->args[0]);
         auto to = value(*s.expr->args[1]);
-        if (!from.t.integer() || !to.t.integer())
-            error("range endpoints must be integers");
+        if (auto range = rangeOperator(s.expr->text, from, to))
+            return forEach(s, *range);
         from = convert(from, Ty{"i64"});
         to = convert(to, Ty{"i64"});
         bool inclusive = s.expr->text == "..";
@@ -6737,8 +6741,42 @@ void Compiler::statementOf(Stmt &s) {
         scopes.pop_back();
         return;
     }
-    if (s.kind == "for") {
-        auto array = value(*s.expr);
+    if (s.kind == "for")
+        return forEach(s, value(*s.expr));
+    if (s.kind == "break" || s.kind == "continue") {
+        if (loops.empty())
+            error(s.kind + " requires a loop");
+        runFinalizers(loops.size());
+        if (terminated())
+            return;
+        releaseProtected(loopScopes.back());
+        releaseScopes(loopScopes.back());
+        call("fw_sweep", b.getVoidTy(), {frame});
+        b.CreateBr(s.kind == "break" ? loops.back().first : loops.back().second);
+        return;
+    }
+    error("unsupported statement '" + s.kind + "'");
+}
+
+// `a..b` between instances calls the class's or struct's `operator ..` (the built-in vectors
+// list the cells between them); otherwise both endpoints must be integers, and nothing is
+// returned so that the caller builds the integer range.
+std::optional<Val> Compiler::rangeOperator(const std::string &op, Val a, Val c) {
+    if (op == ".." && classes.count(a.t.name) && !resolveMethod(a.t.name, "operator..").empty())
+        return callNamedMethod(a, "operator..", {c});
+    if (!a.t.integer() || !c.t.integer()) {
+        if (classes.count(a.t.name))
+            error(std::string(a.t.structure() ? "struct " : "class ") + displayName(a.t.name) +
+                  (op == ".." ? " does not define operator ..; declare `function operator ..(...)`"
+                              : " has no '..<' range; '..<' takes integers, and '..' calls "
+                                "operator .."));
+        error("range endpoints must be integers");
+    }
+    return std::nullopt;
+}
+
+void Compiler::forEach(Stmt &s, Val array) {
+    {
         if (classes.count(array.t.name))
             return iterate(s, array);
         bool pairs = !s.op.empty();
@@ -6808,19 +6846,6 @@ void Compiler::statementOf(Stmt &s) {
         scopes.pop_back();
         return;
     }
-    if (s.kind == "break" || s.kind == "continue") {
-        if (loops.empty())
-            error(s.kind + " requires a loop");
-        runFinalizers(loops.size());
-        if (terminated())
-            return;
-        releaseProtected(loopScopes.back());
-        releaseScopes(loopScopes.back());
-        call("fw_sweep", b.getVoidTy(), {frame});
-        b.CreateBr(s.kind == "break" ? loops.back().first : loops.back().second);
-        return;
-    }
-    error("unsupported statement '" + s.kind + "'");
 }
 // `v.x = e` and `v.x += e` on a struct: the struct with that field changed is stored back into
 // `v`, whatever `v` is (a variable, a class field, an array element, a field of another struct).

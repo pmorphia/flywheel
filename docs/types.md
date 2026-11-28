@@ -125,6 +125,7 @@ A class can define operators as methods named `operator` followed by the symbol:
 | `operator <(T other) returns bool` | `a < b`; also `>`, `<=`, `>=` unless those are defined |
 | `operator [](K key)` / `operator []=(K key, V value)` | `a[key]` and `a[key] = value`; a `slice` parameter receives `a[i:j]` (see [slices](collections.md#slices)) |
 | `operator :(T other)` | `a:b` (otherwise a [slice](collections.md#slices) of two integers) |
+| `operator ..(T other)` | `a..b` and `for x in a..b` (otherwise a range of two integers); `..<` stays integers only |
 | `operator **(T other)` | `a ** b`, and `a **= b` |
 
 ```flywheel
@@ -219,12 +220,12 @@ print player                              # <vector2 x=1 y=2>
 print vector4().ana(3).kata().forward()   # <vector4 x=0 y=0 z=1 w=2>
 ```
 
-`a:b` lists every point from `a` to `b`, both included, one unit step at a time (the last step on an axis is shorter when the distance is a fraction). Each step moves along the axis with the most distance left (the later axis first on a tie: w, z, y, then x), so the path stays close to the straight line:
+`a..b` is a `tuple` of every point from `a` to `b`, both included, one unit step at a time (the last step on an axis is shorter when the distance is a fraction). Each step moves along the axis with the most distance left (the later axis first on a tie: w, z, y, then x), so the path stays close to the straight line:
 
 ```flywheel
-print <vector2 x=0 y=0>:<vector2 x=2 y=2>
-# [<vector2 x=0 y=0>, <vector2 x=0 y=1>, <vector2 x=1 y=1>, <vector2 x=1 y=2>, <vector2 x=2 y=2>]
-for cell in spawn:goal run visit(cell)
+print <vector2 x=0 y=0>..<vector2 x=2 y=2>
+# (<vector2 x=0 y=0>, <vector2 x=0 y=1>, <vector2 x=1 y=1>, <vector2 x=1 y=2>, <vector2 x=2 y=2>)
+for cell in spawn..goal run visit(cell)
 ```
 
 Also: `+` and `-` (vectors), unary `-`, `*`, `/`, and `//` (floored) by a number, `==`, `dot`, `cross` (vector3), `length()`, `length_squared()`, `distance(other)`, `manhattan(other)` (steps along the grid), `chebyshev(other)` (king moves), `abs()`, `sign()`, `min(other)`, `max(other)`, `clamp(low, high)`, `scaled(other)` (component by component), `neighbors()` (the cells one step away along each axis), `turned_left()`/`turned_right()` (vector2), `extend(n)` (one dimension more), `xy()`/`xyz()` (fewer), and `to_array()`. They print as their markup: `<vector2 x=1 y=2>`, `<vector2 x=0.5 y=-2>`.
