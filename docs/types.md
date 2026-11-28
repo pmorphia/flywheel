@@ -189,20 +189,21 @@ An array of structs (like an array of numbers) keeps its elements in one contigu
 
 ## Built-in vectors
 
-`vector2`, `vector3`, and `vector4` are structs that every program has without an import. Their components are whole numbers (`int`), for grid cells, tiles, voxels, and directions: y points up (north), x right (east), z forward, and w ana. For geometry with fractions, use [vecmath](../stdlib/README.md#vecmath)'s `Vec2`, `Vec3`, and `Vec4`. A program's own declaration or import of one of these names takes precedence.
+`vector2`, `vector3`, and `vector4` are structs that every program has without an import. Their components are `double`s, for positions and directions as well as grid cells, tiles, and voxels: y points up (north), x right (east), z forward, and w ana. Any integer converts into a component or a distance without a cast (`vector2(col, row)`, `v.x = n`, `v * n`, `v.up(steps)`), checked like an explicit cast. A program's own declaration or import of one of these names takes precedence.
 
-They are written in three ways. The markup form is a void element (no closing tag); its attributes are whole numbers or `{expression}`, and components left out are 0:
+They are written in four ways. The markup form is a void element (no closing tag); its values are numbers (`3`, `-1`, `1.5`, `.25`, `2e3`) or `{expression}`, given by name or in order, and components left out are 0:
 
 ```flywheel
 var a = vector3(1, 2, 3)
 var b = vector3(x=1, y=2, z=3)
 var c = <vector3 x=1 y=2 z=3>
+var d = <vector3 1 2 3>
 int n = 4
-var d = <vector2 x={n} y=-1>
-print a == b and b == c, d                # true <vector2 x=4 y=-1>
+var e = <vector2 {n} -1.5>                # or <vector2 x={n} y=-1.5>
+print a == b and b == c and c == d, e     # true <vector2 x=4 y=-1.5>
 ```
 
-`v.x`, `v.y`, `v.z`, and `v.w` are the components, assignable like any struct field (`v.x += 1`); `v[0]`, `v[1]`, ... read them by position. Methods return a new vector, each taking a distance that defaults to 1; `v .= up()` moves `v` itself:
+`v.x`, `v.y`, `v.z`, and `v.w` are the components, assignable like any struct field (`v.x += 1`); `v[0]`, `v[1]`, ... read them by position (as `double`s). Methods return a new vector, each taking a distance that defaults to 1; `v .= up()` moves `v` itself:
 
 | Type | Moves |
 |---|---|
@@ -218,7 +219,7 @@ print player                              # <vector2 x=1 y=2>
 print vector4().ana(3).kata().forward()   # <vector4 x=0 y=0 z=1 w=2>
 ```
 
-`a:b` lists every cell from `a` to `b`, both included, one unit step at a time. Each step moves along the axis with the most distance left (the later axis first on a tie: w, z, y, then x), so the path stays close to the straight line:
+`a:b` lists every point from `a` to `b`, both included, one unit step at a time (the last step on an axis is shorter when the distance is a fraction). Each step moves along the axis with the most distance left (the later axis first on a tie: w, z, y, then x), so the path stays close to the straight line:
 
 ```flywheel
 print <vector2 x=0 y=0>:<vector2 x=2 y=2>
@@ -226,7 +227,7 @@ print <vector2 x=0 y=0>:<vector2 x=2 y=2>
 for cell in spawn:goal run visit(cell)
 ```
 
-Also: `+` and `-` (vectors), unary `-`, `*` and `//` by an `int`, `==`, `dot`, `cross` (vector3), `length()` (a `double`), `length_squared()`, `distance(other)`, `manhattan(other)` (steps along the grid), `chebyshev(other)` (king moves), `abs()`, `sign()`, `min(other)`, `max(other)`, `clamp(low, high)`, `scaled(other)` (component by component), `neighbors()` (the cells one step away along each axis), `turned_left()`/`turned_right()` (vector2), `extend(n)` (one dimension more), `xy()`/`xyz()` (fewer), and `to_array()`. They print as their markup: `<vector2 x=1 y=2>`.
+Also: `+` and `-` (vectors), unary `-`, `*`, `/`, and `//` (floored) by a number, `==`, `dot`, `cross` (vector3), `length()`, `length_squared()`, `distance(other)`, `manhattan(other)` (steps along the grid), `chebyshev(other)` (king moves), `abs()`, `sign()`, `min(other)`, `max(other)`, `clamp(low, high)`, `scaled(other)` (component by component), `neighbors()` (the cells one step away along each axis), `turned_left()`/`turned_right()` (vector2), `extend(n)` (one dimension more), `xy()`/`xyz()` (fewer), and `to_array()`. They print as their markup: `<vector2 x=1 y=2>`, `<vector2 x=0.5 y=-2>`.
 
 ## Inheritance
 

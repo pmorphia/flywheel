@@ -2933,11 +2933,13 @@ end
         if (auto key = resolveMethod(nonNull(receiver.t).name, method);
             !key.empty() && functions.count(key)) {
             auto &params = functions.at(key).ast->params;
+            bool vector = builtinVector(nonNull(receiver.t).name);
             for (size_t i = 0; i < args.size() && i < params.size(); ++i)
-                if (llvm::isa<llvm::ConstantInt>(args[i].v) && args[i].t.integer()) {
+                if ((vector || llvm::isa<llvm::ConstantInt>(args[i].v)) && args[i].t.integer()) {
                     auto wanted = type(params[i].type);
                     if (wanted.real())
-                        args[i] = convert(args[i], wanted);
+                        args[i] = vector ? vectorArgument(nonNull(receiver.t).name, args[i], wanted)
+                                         : convert(args[i], wanted);
                 }
         }
         for (auto &arg : args) {
@@ -3350,6 +3352,18 @@ end
         return p.prelude + name;
     }
     bool sliceType(const Ty &t) { return !p.prelude.empty() && t.name == p.prelude + "slice"; }
+    // The built-in vector2/3/4: their components and distances are doubles, and any integer
+    // passed to them (`vector2(col, row)`, `v * n`, `v.up(steps)`) converts as if cast.
+    bool builtinVector(const std::string &name) {
+        return !p.prelude.empty() &&
+               (name == p.prelude + "vector2" || name == p.prelude + "vector3" ||
+                name == p.prelude + "vector4");
+    }
+    Val vectorArgument(const std::string &owner, Val x, Ty to) {
+        if (builtinVector(owner) && x.t.integer() && !x.t.nullable() && to.real())
+            return convert(x, to, true);
+        return convert(x, to);
+    }
     Val preludeCall(const std::string &name, std::vector<Val> args, Ty expected = Ty{});
     std::optional<Val> sliceIndex(Val obj, Expr &position);
     uint64_t hiddenCount = 0;
@@ -5707,7 +5721,7 @@ Val Compiler::invoke(Expr &e, Ty expected) {
                 x = defaultValue(*f.value, t);
             else
                 error("missing field '" + f.name + "' of struct " + displayName(name));
-            out = writeField(out, i, convert(x, t));
+            out = writeField(out, i, vectorArgument(name, x, t));
         }
         return {out, Ty{name}};
     }
@@ -6825,6 +6839,9 @@ void Compiler::assignStructField(Stmt &s, Val object) {
     auto [c, i] = field(object.t, s.target->text);
     Ty target = type(c->fields[i].type);
     auto rhs = value(*s.expr, target);
+    // `v.x = col` and `v.x += n` with a built-in vector's double components.
+    if (rhs.t.integer())
+        rhs = vectorArgument(object.t.name, rhs, target.real() ? target : rhs.t);
     if (s.op != "=")
         rhs = binary(s.op.substr(0, s.op.size() - 1), readField(object.v, i, target), rhs);
     rhs = convert(rhs, target);
@@ -9379,7 +9396,7 @@ Val Compiler::callMethod(Val receiver, const std::string &staticType, const std:
             v = defaultValue(*param.value, t);
         else
             error("missing argument '" + param.name + "'");
-        actual.push_back(convert(v, t).v);
+        actual.push_back(vectorArgument(nonNull(receiver.t).name, v, t).v);
     }
     std::vector<std::pair<std::string, std::vector<std::string>>> impls;
     if (direct)
