@@ -700,8 +700,16 @@ std::vector<Token> lex(const std::string &source) {
                 two == ".." || two == "=>" || two == "??" || two == ".=" || two == "**")
                 op = two;
         }
-        if (op == ".." && p + 2 < source.size() && source[p + 2] == '<')
-            op = "..<";
+        // `a..<b` is a half-open range, but `a..<vector2 1 2>` is `..` before a vector: `..<`
+        // takes integers, and a vector tag after it can only start markup.
+        if (op == ".." && p + 2 < source.size() && source[p + 2] == '<') {
+            bool vector = source.compare(p + 3, 6, "vector") == 0 && p + 10 < source.size() &&
+                          source[p + 9] >= '2' && source[p + 9] <= '4' &&
+                          (std::isspace(static_cast<unsigned char>(source[p + 10])) ||
+                           source[p + 10] == '>' || source[p + 10] == '/');
+            if (!vector)
+                op = "..<";
+        }
         if (std::string("+-*/%=!<>()[]{}.,?:@").find(c) == std::string::npos)
             throw Error(loc, "invalid character");
         if (c == '(' || c == '[' || c == '{')
@@ -2568,7 +2576,7 @@ Function Parser::function(const std::string &owner, bool signatureOnly,
         auto op = take();
         static const std::set<std::string> overloadable = {"+", "-", "*", "/",  "//", "%",
                                                            "==", "<", "<=", ">", ">=", "[",
-                                                           ":", "**"};
+                                                           ":", "..", "**"};
         if (!overloadable.count(op.text))
             throw Error(op.loc, "operator '" + op.text + "' cannot be overloaded");
         f.name = "operator" + op.text;

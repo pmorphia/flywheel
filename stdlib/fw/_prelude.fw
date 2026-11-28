@@ -5,7 +5,7 @@
 #                                               # or <vector3 1 2.5 3>
 #     spawn .= up()                             # spawn = spawn.up(): vector3(1, 3, 3)
 #     print "hello"[1:4], [1, 2, 3, 4][::-1]    # ell [4, 3, 2, 1]
-#     for p in <vector2 x=0 y=0>:<vector2 x=2 y=1> run print p
+#     for p in <vector2 x=0 y=0>..<vector2 x=2 y=1> run print p
 #
 # Vector components are doubles: positions, directions, grid cells, and steps alike. y points up
 # (north), x right (east), z forward, and w ana. Methods return a new vector; `v .= right(2)`
@@ -120,14 +120,14 @@ struct vector2
     function operator [](int i) returns double
         return axis_value("vector2", this.to_array(), i)
     end
-    # Every cell from this vector to `to`, both included: <vector2 x=0 y=0>:<vector2 x=1 y=1> is
-    # [<vector2 x=0 y=0>, <vector2 x=0 y=1>, <vector2 x=1 y=1>].
-    function operator :(vector2 to) returns vector2[]
+    # Every cell from this vector to `to`, both included: <vector2 x=0 y=0>..<vector2 x=1 y=1> is
+    # (<vector2 x=0 y=0>, <vector2 x=0 y=1>, <vector2 x=1 y=1>).
+    function operator ..(vector2 to) returns tuple<vector2>
         vector2[] out = []
         for p in steps(this.to_array(), to.to_array()) do
             out.push(vector2(p[0], p[1]))
         end
-        return out
+        return tuple<vector2>(out)
     end
 
     # Each component multiplied by the other's.
@@ -260,12 +260,12 @@ struct vector3
         return axis_value("vector3", this.to_array(), i)
     end
     # Every cell from this vector to `to`, both included, one unit step at a time.
-    function operator :(vector3 to) returns vector3[]
+    function operator ..(vector3 to) returns tuple<vector3>
         vector3[] out = []
         for p in steps(this.to_array(), to.to_array()) do
             out.push(vector3(p[0], p[1], p[2]))
         end
-        return out
+        return tuple<vector3>(out)
     end
 
     function scaled(vector3 other) returns vector3
@@ -406,12 +406,12 @@ struct vector4
         return axis_value("vector4", this.to_array(), i)
     end
     # Every cell from this vector to `to`, both included, one unit step at a time.
-    function operator :(vector4 to) returns vector4[]
+    function operator ..(vector4 to) returns tuple<vector4>
         vector4[] out = []
         for p in steps(this.to_array(), to.to_array()) do
             out.push(vector4(p[0], p[1], p[2], p[3]))
         end
-        return out
+        return tuple<vector4>(out)
     end
 
     function scaled(vector4 other) returns vector4

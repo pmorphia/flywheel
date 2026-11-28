@@ -137,14 +137,14 @@ print describe(Token.Number(1500)), "{label}: {count:>4}"
 
 ## Vectors, slices, and named arguments
 
-`vector2`, `vector3`, and `vector4` are built in: positions and directions in `double`s with compass and axis moves (`up`/`north`, `east`, `forward`, `ana`, `movex(n)`, ...), written `vector3(1, 2, 3)`, `vector3(x=1, y=2, z=3)`, `<vector3 x=1 y=2 z=3>`, or `<vector3 1 2.5 3>`. `a:b` between two vectors lists every cell from one to the other; between two integers it is a `slice`, which also picks parts of strings and arrays (`text[:5]`, `xs[-2:]`, `xs[::-1]`). Arguments can be passed by name, and `x .= f()` (`x = x.f()`), `x++`, `x--`, and `**` round out the operators. See [built-in vectors](docs/types.md#built-in-vectors), [slices](docs/collections.md#slices), and [assignment](docs/language.md#assignment).
+`vector2`, `vector3`, and `vector4` are built in: positions and directions in `double`s with compass and axis moves (`up`/`north`, `east`, `forward`, `ana`, `movex(n)`, ...), written `vector3(1, 2, 3)`, `vector3(x=1, y=2, z=3)`, `<vector3 x=1 y=2 z=3>`, or `<vector3 1 2.5 3>`. `a..b` between two vectors is a tuple of every cell from one to the other (as `1..3` is `(1, 2, 3)`); `a:b` between two integers is a `slice`, which also picks parts of strings and arrays (`text[:5]`, `xs[-2:]`, `xs[::-1]`). Arguments can be passed by name, and `x .= f()` (`x = x.f()`), `x++`, `x--`, and `**` round out the operators. See [built-in vectors](docs/types.md#built-in-vectors), [slices](docs/collections.md#slices), and [assignment](docs/language.md#assignment).
 
 ```flywheel
 var player = <vector2 x=0 y=0>
 player .= north(2)
 player.x++
-print player, <vector2 x=0 y=0>:<vector2 x=1 y=1>
-# <vector2 x=1 y=2> [<vector2 x=0 y=0>, <vector2 x=0 y=1>, <vector2 x=1 y=1>]
+print player, <vector2 x=0 y=0>..<vector2 x=1 y=1>
+# <vector2 x=1 y=2> (<vector2 x=0 y=0>, <vector2 x=0 y=1>, <vector2 x=1 y=1>)
 
 print "hello world"[::-1], [1, 2, 3, 4][1:3], 2 ** 10     # dlrow olleh [2, 3] 1024
 function banner(string text, string fill = "-", int width = 20) returns string

@@ -184,7 +184,7 @@ end
 print Rows()[1:3], Rows()[::-1]       # ["r1", "r2"] ["r3", "r2", "r1", "r0"]
 ```
 
-A class or struct can also give `:` its own meaning with `operator :(T other)`, which `a:b` calls when `a` is an instance: the built-in [vectors](types.md#built-in-vectors) use it to list every cell between two points. `a:b:c` is `(a:b):c`, so a `slice` takes its step through its own `operator :`.
+A class or struct can also give `:` its own meaning with `operator :(T other)`, which `a:b` calls when `a` is an instance. `a:b:c` is `(a:b):c`, so a `slice` takes its step through its own `operator :`.
 
 ## Tuples and ranges
 
@@ -197,6 +197,6 @@ pair[1] = "updated"
 var inferred = [true, "heterogeneous"]
 ```
 
-With a tuple context, a bracket literal constructs that tuple. Otherwise, items with a lossless common type infer an array; heterogeneous items infer a tuple. Fixed heterogeneous tuple indices must be compile-time integer expressions. Homogeneous `tuple<T>` values additionally support dynamic checked indices, membership and iteration, with runtime-determined fixed arity. The `..` and `..<` operators produce `tuple<int>`.
+With a tuple context, a bracket literal constructs that tuple. Otherwise, items with a lossless common type infer an array; heterogeneous items infer a tuple. Fixed heterogeneous tuple indices must be compile-time integer expressions. Homogeneous `tuple<T>` values additionally support dynamic checked indices, membership and iteration, with runtime-determined fixed arity. The `..` and `..<` operators produce `tuple<int>`. A class or struct can give `..` its own meaning with `operator ..(T other)`, which `a..b` (and `for x in a..b`) calls when `a` is an instance: the built-in [vectors](types.md#built-in-vectors) use it to list every cell between two points as a tuple.
 
 `collections.range(end)` and `collections.range(start,end)` create an `int[]` for the half-open interval, with step 1. See [formatting, casts, repetition, and ranges](value-conversions.md) for constructors and operators.

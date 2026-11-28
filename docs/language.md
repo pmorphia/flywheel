@@ -14,7 +14,7 @@ This document records implemented provisional choices and current restrictions. 
 | 4 | `< <= > >= in is` | chained (`in` and `is` do not chain); strings order by code point |
 | 5 | `:` | left; a [slice](collections.md#slices) of integers, or a class's `operator :` |
 | 6 | `otherwise` | left; the right side is evaluated only when needed |
-| 7 | `.. ..<` | left (integer endpoints) |
+| 7 | `.. ..<` | left; integer endpoints, or a class's `operator ..` (`..` only) |
 | 8 | `+ -` | left |
 | 9 | `* / // %` | left |
 | 10 | `as` | postfix checked cast |
