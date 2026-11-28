@@ -1,37 +1,39 @@
 # The built-in vector2, vector3, vector4, and slice types. Every program sees these names without
 # an import, unless it declares or imports something with the same name itself.
 #
-#     var spawn = vector3(1, 2, 3)              # or vector3(x=1, y=2, z=3), or <vector3 x=1 y=2 z=3>
+#     var spawn = vector3(1, 2.5, 3)            # or vector3(x=1, y=2.5, z=3), <vector3 x=1 y=2.5 z=3>,
+#                                               # or <vector3 1 2.5 3>
 #     spawn .= up()                             # spawn = spawn.up(): vector3(1, 3, 3)
 #     print "hello"[1:4], [1, 2, 3, 4][::-1]    # ell [4, 3, 2, 1]
 #     for p in <vector2 x=0 y=0>:<vector2 x=2 y=1> run print p
 #
-# Vectors hold whole numbers: grid cells, tiles, voxels, and steps. y points up (north), x right
-# (east), z forward, and w ana. For geometry with fractions, use vecmath's Vec2, Vec3, and Vec4.
-# Methods return a new vector; `v .= right(2)` moves v itself.
+# Vector components are doubles: positions, directions, grid cells, and steps alike. y points up
+# (north), x right (east), z forward, and w ana. Methods return a new vector; `v .= right(2)`
+# moves v itself.
 import math
 
 # Marks a slice end left out in a subscript (`xs[2:]`); see slice.positions.
 private const int OPEN = -9223372036854775807 - 1
 
-private function sign_of(int n) returns int
+private function sign_of(double n) returns double
     if n > 0 do
         return 1
     end
     return -1 if n < 0 else 0
 end
-private function absolute(int n) returns int
+private function absolute(double n) returns double
     return -n if n < 0 else n
 end
 
-# The cells from `a` to `b`, both included, one unit step at a time: each step moves along the
-# axis with the most distance left, the later axis first on a tie (w, z, y, then x).
-private function steps(int[] a, int[] b) returns int[][]
-    int[][] out = [a.copy()]
+# The points from `a` to `b`, both included, one unit step at a time (a last, shorter step when
+# the distance left is a fraction): each step moves along the axis with the most distance left,
+# the later axis first on a tie (w, z, y, then x).
+private function steps(double[] a, double[] b) returns double[][]
+    double[][] out = [a.copy()]
     var at = a.copy()
     while true do
         int axis = -1
-        int most = 0
+        double most = 0
         for i in 0..<at.length do
             var left = absolute(b[i] - at[i])
             if left > 0 and left >= most do
@@ -42,52 +44,58 @@ private function steps(int[] a, int[] b) returns int[][]
         if axis < 0 do
             return out
         end
-        at[axis] += sign_of(b[axis] - at[axis])
+        var gap = b[axis] - at[axis]
+        at[axis] = b[axis] if absolute(gap) <= 1 else at[axis] + sign_of(gap)
         out.push(at.copy())
     end
     return out
 end
 
-private function axis_value(string kind, int[] values, int i) returns int
+# A component as printed: adding 0.0 turns -0 (from `-v` or `turned_left()`) into 0.
+private function shown(double n) returns string
+    return "{n + 0.0}"
+end
+
+private function axis_value(string kind, double[] values, int i) returns double
     if i < 0 or i >= values.length do
         throw IndexError("{kind} index {i} is out of range 0..<{values.length}")
     end
     return values[i]
 end
 
-# A position or direction in 2D, in whole numbers: <vector2 x=1 y=2>.
+# A position or direction in 2D, in doubles: <vector2 x=1 y=2>.
 struct vector2
-    int x = 0
-    int y = 0
+    double x = 0
+    double y = 0
 
-    function up(int n = 1) returns vector2
+    function up(double n = 1) returns vector2
         return vector2(this.x, this.y + n)
     end
-    function down(int n = 1) returns vector2
+    function down(double n = 1) returns vector2
         return vector2(this.x, this.y - n)
     end
-    function left(int n = 1) returns vector2
+    function left(double n = 1) returns vector2
         return vector2(this.x - n, this.y)
     end
-    function right(int n = 1) returns vector2
+    function right(double n = 1) returns vector2
         return vector2(this.x + n, this.y)
     end
-    function north(int n = 1) returns vector2
+    function north(double n = 1) returns vector2
         return this.up(n)
     end
-    function south(int n = 1) returns vector2
+    function south(double n = 1) returns vector2
         return this.down(n)
     end
-    function west(int n = 1) returns vector2
+    function west(double n = 1) returns vector2
         return this.left(n)
     end
-    function east(int n = 1) returns vector2
+    function east(double n = 1) returns vector2
         return this.right(n)
     end
-    function movex(int n = 1) returns vector2
+    function movex(double n = 1) returns vector2
         return vector2(this.x + n, this.y)
     end
-    function movey(int n = 1) returns vector2
+    function movey(double n = 1) returns vector2
         return vector2(this.x, this.y + n)
     end
 
@@ -100,13 +108,16 @@ struct vector2
     function operator -() returns vector2
         return vector2(-this.x, -this.y)
     end
-    function operator *(int k) returns vector2
+    function operator *(double k) returns vector2
         return vector2(this.x * k, this.y * k)
     end
-    function operator //(int k) returns vector2
+    function operator //(double k) returns vector2
         return vector2(this.x // k, this.y // k)
     end
-    function operator [](int i) returns int
+    function operator /(double k) returns vector2
+        return vector2(this.x / k, this.y / k)
+    end
+    function operator [](int i) returns double
         return axis_value("vector2", this.to_array(), i)
     end
     # Every cell from this vector to `to`, both included: <vector2 x=0 y=0>:<vector2 x=1 y=1> is
@@ -123,24 +134,24 @@ struct vector2
     function scaled(vector2 other) returns vector2
         return vector2(this.x * other.x, this.y * other.y)
     end
-    function dot(vector2 other) returns int
+    function dot(vector2 other) returns double
         return this.x * other.x + this.y * other.y
     end
     function length() returns double
-        return math.sqrt(double(this.dot(this)))
+        return math.sqrt(this.dot(this))
     end
-    function length_squared() returns int
+    function length_squared() returns double
         return this.dot(this)
     end
     function distance(vector2 other) returns double
         return (other - this).length()
     end
     # Steps between the two along the grid (taxicab distance).
-    function manhattan(vector2 other) returns int
+    function manhattan(vector2 other) returns double
         return absolute(other.x - this.x) + absolute(other.y - this.y)
     end
     # The largest difference on any axis: king moves on a chessboard.
-    function chebyshev(vector2 other) returns int
+    function chebyshev(vector2 other) returns double
         return math.max(absolute(other.x - this.x), absolute(other.y - this.y))
     end
     function abs() returns vector2
@@ -170,60 +181,60 @@ struct vector2
     function turned_right() returns vector2
         return vector2(this.y, -this.x)
     end
-    function extend(int z = 0) returns vector3
+    function extend(double z = 0) returns vector3
         return vector3(this.x, this.y, z)
     end
-    function to_array() returns int[]
+    function to_array() returns double[]
         return [this.x, this.y]
     end
     function to_string() returns string
-        return "<vector2 x={this.x} y={this.y}>"
+        return "<vector2 x={shown(this.x)} y={shown(this.y)}>"
     end
 end
 
-# A position or direction in 3D, in whole numbers: <vector3 x=1 y=2 z=3>. y is up, z forward.
+# A position or direction in 3D, in doubles: <vector3 x=1 y=2 z=3>. y is up, z forward.
 struct vector3
-    int x = 0
-    int y = 0
-    int z = 0
+    double x = 0
+    double y = 0
+    double z = 0
 
-    function up(int n = 1) returns vector3
+    function up(double n = 1) returns vector3
         return vector3(this.x, this.y + n, this.z)
     end
-    function down(int n = 1) returns vector3
+    function down(double n = 1) returns vector3
         return vector3(this.x, this.y - n, this.z)
     end
-    function left(int n = 1) returns vector3
+    function left(double n = 1) returns vector3
         return vector3(this.x - n, this.y, this.z)
     end
-    function right(int n = 1) returns vector3
+    function right(double n = 1) returns vector3
         return vector3(this.x + n, this.y, this.z)
     end
-    function north(int n = 1) returns vector3
+    function north(double n = 1) returns vector3
         return this.up(n)
     end
-    function south(int n = 1) returns vector3
+    function south(double n = 1) returns vector3
         return this.down(n)
     end
-    function west(int n = 1) returns vector3
+    function west(double n = 1) returns vector3
         return this.left(n)
     end
-    function east(int n = 1) returns vector3
+    function east(double n = 1) returns vector3
         return this.right(n)
     end
-    function forward(int n = 1) returns vector3
+    function forward(double n = 1) returns vector3
         return vector3(this.x, this.y, this.z + n)
     end
-    function backward(int n = 1) returns vector3
+    function backward(double n = 1) returns vector3
         return vector3(this.x, this.y, this.z - n)
     end
-    function movex(int n = 1) returns vector3
+    function movex(double n = 1) returns vector3
         return vector3(this.x + n, this.y, this.z)
     end
-    function movey(int n = 1) returns vector3
+    function movey(double n = 1) returns vector3
         return vector3(this.x, this.y + n, this.z)
     end
-    function movez(int n = 1) returns vector3
+    function movez(double n = 1) returns vector3
         return vector3(this.x, this.y, this.z + n)
     end
 
@@ -236,13 +247,16 @@ struct vector3
     function operator -() returns vector3
         return vector3(-this.x, -this.y, -this.z)
     end
-    function operator *(int k) returns vector3
+    function operator *(double k) returns vector3
         return vector3(this.x * k, this.y * k, this.z * k)
     end
-    function operator //(int k) returns vector3
+    function operator //(double k) returns vector3
         return vector3(this.x // k, this.y // k, this.z // k)
     end
-    function operator [](int i) returns int
+    function operator /(double k) returns vector3
+        return vector3(this.x / k, this.y / k, this.z / k)
+    end
+    function operator [](int i) returns double
         return axis_value("vector3", this.to_array(), i)
     end
     # Every cell from this vector to `to`, both included, one unit step at a time.
@@ -257,7 +271,7 @@ struct vector3
     function scaled(vector3 other) returns vector3
         return vector3(this.x * other.x, this.y * other.y, this.z * other.z)
     end
-    function dot(vector3 other) returns int
+    function dot(vector3 other) returns double
         return this.x * other.x + this.y * other.y + this.z * other.z
     end
     function cross(vector3 other) returns vector3
@@ -265,18 +279,18 @@ struct vector3
                        this.x * other.y - this.y * other.x)
     end
     function length() returns double
-        return math.sqrt(double(this.dot(this)))
+        return math.sqrt(this.dot(this))
     end
-    function length_squared() returns int
+    function length_squared() returns double
         return this.dot(this)
     end
     function distance(vector3 other) returns double
         return (other - this).length()
     end
-    function manhattan(vector3 other) returns int
+    function manhattan(vector3 other) returns double
         return absolute(other.x - this.x) + absolute(other.y - this.y) + absolute(other.z - this.z)
     end
-    function chebyshev(vector3 other) returns int
+    function chebyshev(vector3 other) returns double
         return math.max(absolute(other.x - this.x), absolute(other.y - this.y),
                         absolute(other.z - this.z))
     end
@@ -302,71 +316,71 @@ struct vector3
     function xy() returns vector2
         return vector2(this.x, this.y)
     end
-    function extend(int w = 0) returns vector4
+    function extend(double w = 0) returns vector4
         return vector4(this.x, this.y, this.z, w)
     end
-    function to_array() returns int[]
+    function to_array() returns double[]
         return [this.x, this.y, this.z]
     end
     function to_string() returns string
-        return "<vector3 x={this.x} y={this.y} z={this.z}>"
+        return "<vector3 x={shown(this.x)} y={shown(this.y)} z={shown(this.z)}>"
     end
 end
 
-# A position or direction in 4D, in whole numbers: <vector4 x=1 y=2 z=3 w=4>. w runs ana
+# A position or direction in 4D, in doubles: <vector4 x=1 y=2 z=3 w=4>. w runs ana
 # (toward +w) and kata (toward -w).
 struct vector4
-    int x = 0
-    int y = 0
-    int z = 0
-    int w = 0
+    double x = 0
+    double y = 0
+    double z = 0
+    double w = 0
 
-    function up(int n = 1) returns vector4
+    function up(double n = 1) returns vector4
         return vector4(this.x, this.y + n, this.z, this.w)
     end
-    function down(int n = 1) returns vector4
+    function down(double n = 1) returns vector4
         return vector4(this.x, this.y - n, this.z, this.w)
     end
-    function left(int n = 1) returns vector4
+    function left(double n = 1) returns vector4
         return vector4(this.x - n, this.y, this.z, this.w)
     end
-    function right(int n = 1) returns vector4
+    function right(double n = 1) returns vector4
         return vector4(this.x + n, this.y, this.z, this.w)
     end
-    function north(int n = 1) returns vector4
+    function north(double n = 1) returns vector4
         return this.up(n)
     end
-    function south(int n = 1) returns vector4
+    function south(double n = 1) returns vector4
         return this.down(n)
     end
-    function west(int n = 1) returns vector4
+    function west(double n = 1) returns vector4
         return this.left(n)
     end
-    function east(int n = 1) returns vector4
+    function east(double n = 1) returns vector4
         return this.right(n)
     end
-    function forward(int n = 1) returns vector4
+    function forward(double n = 1) returns vector4
         return vector4(this.x, this.y, this.z + n, this.w)
     end
-    function backward(int n = 1) returns vector4
+    function backward(double n = 1) returns vector4
         return vector4(this.x, this.y, this.z - n, this.w)
     end
-    function ana(int n = 1) returns vector4
+    function ana(double n = 1) returns vector4
         return vector4(this.x, this.y, this.z, this.w + n)
     end
-    function kata(int n = 1) returns vector4
+    function kata(double n = 1) returns vector4
         return vector4(this.x, this.y, this.z, this.w - n)
     end
-    function movex(int n = 1) returns vector4
+    function movex(double n = 1) returns vector4
         return vector4(this.x + n, this.y, this.z, this.w)
     end
-    function movey(int n = 1) returns vector4
+    function movey(double n = 1) returns vector4
         return vector4(this.x, this.y + n, this.z, this.w)
     end
-    function movez(int n = 1) returns vector4
+    function movez(double n = 1) returns vector4
         return vector4(this.x, this.y, this.z + n, this.w)
     end
-    function movew(int n = 1) returns vector4
+    function movew(double n = 1) returns vector4
         return vector4(this.x, this.y, this.z, this.w + n)
     end
 
@@ -379,13 +393,16 @@ struct vector4
     function operator -() returns vector4
         return vector4(-this.x, -this.y, -this.z, -this.w)
     end
-    function operator *(int k) returns vector4
+    function operator *(double k) returns vector4
         return vector4(this.x * k, this.y * k, this.z * k, this.w * k)
     end
-    function operator //(int k) returns vector4
+    function operator //(double k) returns vector4
         return vector4(this.x // k, this.y // k, this.z // k, this.w // k)
     end
-    function operator [](int i) returns int
+    function operator /(double k) returns vector4
+        return vector4(this.x / k, this.y / k, this.z / k, this.w / k)
+    end
+    function operator [](int i) returns double
         return axis_value("vector4", this.to_array(), i)
     end
     # Every cell from this vector to `to`, both included, one unit step at a time.
@@ -400,23 +417,23 @@ struct vector4
     function scaled(vector4 other) returns vector4
         return vector4(this.x * other.x, this.y * other.y, this.z * other.z, this.w * other.w)
     end
-    function dot(vector4 other) returns int
+    function dot(vector4 other) returns double
         return this.x * other.x + this.y * other.y + this.z * other.z + this.w * other.w
     end
     function length() returns double
-        return math.sqrt(double(this.dot(this)))
+        return math.sqrt(this.dot(this))
     end
-    function length_squared() returns int
+    function length_squared() returns double
         return this.dot(this)
     end
     function distance(vector4 other) returns double
         return (other - this).length()
     end
-    function manhattan(vector4 other) returns int
+    function manhattan(vector4 other) returns double
         return absolute(other.x - this.x) + absolute(other.y - this.y) + absolute(other.z - this.z) +
                absolute(other.w - this.w)
     end
-    function chebyshev(vector4 other) returns int
+    function chebyshev(vector4 other) returns double
         return math.max(absolute(other.x - this.x), absolute(other.y - this.y),
                         absolute(other.z - this.z), absolute(other.w - this.w))
     end
@@ -448,11 +465,11 @@ struct vector4
     function xyz() returns vector3
         return vector3(this.x, this.y, this.z)
     end
-    function to_array() returns int[]
+    function to_array() returns double[]
         return [this.x, this.y, this.z, this.w]
     end
     function to_string() returns string
-        return "<vector4 x={this.x} y={this.y} z={this.z} w={this.w}>"
+        return "<vector4 x={shown(this.x)} y={shown(this.y)} z={shown(this.z)} w={shown(this.w)}>"
     end
 end
 

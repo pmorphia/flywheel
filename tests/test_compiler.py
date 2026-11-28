@@ -5110,6 +5110,16 @@ POSITIVE.update({
 })
 POSITIVE.update({
     # Only an interpolation uses the prelude: its sub-parser's use still loads it.
+    # Vector components are doubles; integers of any kind convert into them.
+    "vector_doubles": (
+        'var a = <vector3 1 2.5 3>\nvar b = <vector2 x=1.5 y=-.25>\nint n = 4\nvar d = <vector3 {n} -1 z=2e1>\nprint a, b, d, a == vector3(1, 2.5, 3)\n'
+        'var c = vector2(0.5, 1)\nprint c * 1.5, c / 2, c // 0.3, c.up(0.5), a[1], b.dot(c), b.manhattan(c)\n'
+        'print <vector2 0 0>:<vector2 2.5 1>\nint col = 3\nint row = 7\nvar g = vector2(col, row)\n'
+        'print g * col, g.up(row), <vector2 {col} {row}>, g.extend(col)\ng.x = n\ng.y += n\nprint g, <vector4 1 2>\n',
+        '<vector3 x=1 y=2.5 z=3> <vector2 x=1.5 y=-0.25> <vector3 x=4 y=-1 z=20> true\n'
+        '<vector2 x=0.75 y=1.5> <vector2 x=0.25 y=0.5> <vector2 x=1 y=3> <vector2 x=0.5 y=1.5> 2.5 0.5 2.25\n'
+        '[<vector2 x=0 y=0>, <vector2 x=1 y=0>, <vector2 x=2 y=0>, <vector2 x=2 y=1>, <vector2 x=2.5 y=1>]\n'
+        '<vector2 x=9 y=21> <vector2 x=3 y=14> <vector2 x=3 y=7> <vector3 x=3 y=7 z=3>\n<vector2 x=4 y=11> <vector4 x=1 y=2 z=0 w=0>\n'),
     "prelude_from_interpolation": ('var xs = [1, 2, 3]\nprint "{xs[1:]} {2 ** 3} {<vector2 x=1>}"\n',
                                    '[2, 3] 8 <vector2 x=1 y=0>\n'),
 })
@@ -5119,7 +5129,9 @@ NEGATIVE.update({
     "named_missing": ('function f(int a, int b) returns int\n    return a + b\nend\nprint f(b=1)\n', "missing argument 'a'"),
     "named_positional_after": ('function f(int a, int b) returns int\n    return a\nend\nprint f(a=1, 2)\n', "positional arguments come before named ones"),
     "named_builtin": ('print len(x=1)\n', "named arguments (x=...) work in calls"),
-    "vector_markup_fraction": ('var v = <vector2 x=1.5>\n', "must be a whole number or {expression}"),
+    "vector_markup_word": ('var v = <vector2 x=abc>\n', "must be a number or {expression}"),
+    "vector_markup_too_many": ('var v = <vector2 1 2 3>\n', "<vector2> takes at most 2 components"),
+    "vector_markup_positional_twice": ('var v = <vector2 1 x=2>\n', "argument 'x' is given twice"),
     "vector_markup_axis": ('var v = <vector2 z=1>\n', "vector2 has the components xy, not 'z'"),
     "slice_strings": ('print "a":"b"\n', "':' makes a slice of two integers"),
     "slice_map": ('var m = {"a": 1}\nprint m[0:1]\n', "slices pick part of a string or an array"),

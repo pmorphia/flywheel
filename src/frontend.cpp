@@ -3,6 +3,7 @@
 #include <cctype>
 #include <cstring>
 #include <functional>
+#include <regex>
 #include <set>
 
 namespace fw {
@@ -61,11 +62,18 @@ bool markupArgumentStart(const std::string &source, size_t p) {
         while (p < source.size() && std::isspace(static_cast<unsigned char>(source[p])))
             ++p;
     };
+    size_t tagBegin = p;
     name();
+    auto tag = source.substr(tagBegin, p - tagBegin);
     space();
     if (p == source.size())
         return false;
     if (source[p] == '>' || source.compare(p, 2, "/>") == 0)
+        return true;
+    // A vector with its components in order: `<vector3 1 2 3>`, `<vector2 {x} -1>`.
+    if ((tag == "vector2" || tag == "vector3" || tag == "vector4") &&
+        (source[p] == '{' || source[p] == '-' || source[p] == '+' || source[p] == '.' ||
+         std::isdigit(static_cast<unsigned char>(source[p]))))
         return true;
     // Attributes: one with a value (`<a href=...`), or valueless ones up to the end of the tag
     // (`<input disabled>`, `<option selected value=2>`). Operator keywords keep
@@ -1104,6 +1112,26 @@ EP Parser::markup() {
         auto e = node("element", tag, token.loc);
         space();
         while (p < s.size() && s[p] != '>' && s[p] != '/') {
+            // A vector's components may be given in order: <vector3 1 2.5 {z}>. They are kept
+            // under the name "" and assigned to x, y, z, w below.
+            if (vectorTag(tag) &&
+                (s[p] == '{' || s[p] == '-' || s[p] == '+' || s[p] == '.' ||
+                 std::isdigit(static_cast<unsigned char>(s[p])))) {
+                EP value;
+                if (s[p] == '{')
+                    value = embedded();
+                else {
+                    size_t begin = p;
+                    while (p < s.size() && !std::isspace(static_cast<unsigned char>(s[p])) &&
+                           s[p] != '>' && s.compare(p, 2, "/>") != 0)
+                        ++p;
+                    value = node("string", s.substr(begin, p - begin), token.loc);
+                }
+                e->names.push_back("");
+                e->args.push_back(std::move(value));
+                space();
+                continue;
+            }
             auto a = name();
             if (std::find(e->names.begin(), e->names.end(), a) != e->names.end())
                 throw Error(token.loc, "duplicate attribute '" + a + "'");
@@ -1223,27 +1251,39 @@ EP Parser::markup() {
     if (p != s.size())
         throw Error(token.loc, "unexpected text after markup");
     if (vectorTag(e->text)) {
-        // `<vector2 x=1 y={n}>` is the call vector2(x=1, y=n). Unquoted and quoted values are
-        // whole numbers; `{expression}` passes any expression.
+        // `<vector2 x=1 y={n}>` is the call vector2(x=1, y=n), and `<vector3 1 2.5 {z}>` gives
+        // the components in order. Unquoted and quoted values are numbers (1, -2, 0.5, 1e3);
+        // `{expression}` passes any expression.
         auto call = node("call", "", token.loc);
         call->args.push_back(node("name", e->text, token.loc));
         static const std::string axes = "xyzw";
+        static const std::regex numeral(R"([+-]?(\d+(\.\d+)?|\.\d+)([eE][+-]?\d+)?)");
         size_t dimensions = static_cast<size_t>(e->text.back() - '0');
+        size_t position = 0;
         for (size_t i = 0; i < e->names.size(); ++i) {
             auto &attribute = e->names[i];
             auto &value = e->args[i];
+            if (attribute.empty()) {
+                if (position >= dimensions)
+                    throw Error(token.loc, "<" + e->text + "> takes at most " +
+                                               std::to_string(dimensions) + " components");
+                attribute = std::string(1, axes[position++]);
+            }
             if (attribute.size() != 1 || axes.find(attribute[0]) >= dimensions)
                 throw Error(token.loc, e->text + " has the components " + axes.substr(0, dimensions) +
                                            ", not '" + attribute + "'");
             if (value->kind == "string") {
                 auto text = value->text;
-                size_t digits = text[0] == '-' || text[0] == '+' ? 1 : 0;
-                if (value->outer || digits == text.size() ||
-                    text.find_first_not_of("0123456789", digits) != std::string::npos)
+                if (value->outer || !std::regex_match(text, numeral))
                     throw Error(token.loc, "<" + e->text + "> component '" + attribute +
-                                               "' must be a whole number or {expression}, such as " +
-                                               attribute + "=3");
-                auto number = node("int", text.substr(digits), token.loc);
+                                               "' must be a number or {expression}, such as " +
+                                               attribute + "=3 or " + attribute + "=1.5");
+                size_t digits = text[0] == '-' || text[0] == '+' ? 1 : 0;
+                auto body = text.substr(digits);
+                if (body[0] == '.')
+                    body = "0" + body;
+                bool real = body.find_first_of(".eE") != std::string::npos;
+                auto number = node(real ? "real" : "int", body, token.loc);
                 if (text[0] == '-') {
                     auto negative = node("unary", "-", token.loc);
                     negative->args.push_back(std::move(number));
