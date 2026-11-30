@@ -14,6 +14,8 @@ import math
 
 # Marks a slice end left out in a subscript (`xs[2:]`); see slice.positions.
 private const int OPEN = -9223372036854775807 - 1
+private const double EPSILON = 0.000000001
+private const double DEGREES = math.PI / 180
 
 private function sign_of(double n) returns double
     if n > 0 do
@@ -170,6 +172,68 @@ struct vector2
     function clamp(vector2 low, vector2 high) returns vector2
         return this.max(low).min(high)
     end
+    # The same direction with length 1 (a zero vector stays zero).
+    function normalized() returns vector2
+        var size = this.length()
+        if size < EPSILON do
+            return vector2()
+        end
+        return this / size
+    end
+    # The point a fraction `t` of the way to `to` (0 is this, 1 is `to`).
+    function lerp(vector2 to, double t) returns vector2
+        return this + (to - this) * t
+    end
+    # At most `step` closer to `to`.
+    function toward(vector2 to, double step) returns vector2
+        var delta = to - this
+        var gap = delta.length()
+        if gap <= step or gap < EPSILON do
+            return to
+        end
+        return this + delta * (step / gap)
+    end
+    # The vector cut down to at most `limit` long.
+    function limited(double limit) returns vector2
+        var size = this.length()
+        if size <= limit or size < EPSILON do
+            return this
+        end
+        return this * (limit / size)
+    end
+    # Bounced off a surface with this unit normal.
+    function reflected(vector2 normal) returns vector2
+        return this - normal * (2 * this.dot(normal))
+    end
+    # The angle between the two directions, in degrees (0 to 180).
+    function angle_to(vector2 other) returns double
+        var sizes = this.length() * other.length()
+        if sizes < EPSILON do
+            return 0
+        end
+        return math.acos(math.clamp(this.dot(other) / sizes, -1.0, 1.0)) / DEGREES
+    end
+    # The z of the 3D cross product: positive when `other` is counterclockwise from this (y up).
+    function cross(vector2 other) returns double
+        return this.x * other.y - this.y * other.x
+    end
+    # The direction in degrees, counterclockwise from +x with y up (clockwise when y points down).
+    function angle() returns double
+        return math.atan2(this.y, this.x) / DEGREES
+    end
+    # Turned by `degrees` around the origin, counterclockwise with y up (clockwise when y points
+    # down), as angle() counts.
+    function rotated(double degrees) returns vector2
+        var a = degrees * DEGREES
+        var c = math.cos(a)
+        var s = math.sin(a)
+        return vector2(this.x * c - this.y * s, this.x * s + this.y * c)
+    end
+    # The unit vector at an angle in degrees: from_angle(v.angle()) points the way v does.
+    static function from_angle(double degrees) returns vector2
+        var a = degrees * DEGREES
+        return vector2(math.cos(a), math.sin(a))
+    end
     # The cells one step away along each axis: right, left, up, down.
     function neighbors() returns vector2[]
         return [this.right(), this.left(), this.up(), this.down()]
@@ -308,6 +372,47 @@ struct vector3
     end
     function clamp(vector3 low, vector3 high) returns vector3
         return this.max(low).min(high)
+    end
+    # The same direction with length 1 (a zero vector stays zero).
+    function normalized() returns vector3
+        var size = this.length()
+        if size < EPSILON do
+            return vector3()
+        end
+        return this / size
+    end
+    # The point a fraction `t` of the way to `to` (0 is this, 1 is `to`).
+    function lerp(vector3 to, double t) returns vector3
+        return this + (to - this) * t
+    end
+    # At most `step` closer to `to`.
+    function toward(vector3 to, double step) returns vector3
+        var delta = to - this
+        var gap = delta.length()
+        if gap <= step or gap < EPSILON do
+            return to
+        end
+        return this + delta * (step / gap)
+    end
+    # The vector cut down to at most `limit` long.
+    function limited(double limit) returns vector3
+        var size = this.length()
+        if size <= limit or size < EPSILON do
+            return this
+        end
+        return this * (limit / size)
+    end
+    # Bounced off a surface with this unit normal.
+    function reflected(vector3 normal) returns vector3
+        return this - normal * (2 * this.dot(normal))
+    end
+    # The angle between the two directions, in degrees (0 to 180).
+    function angle_to(vector3 other) returns double
+        var sizes = this.length() * other.length()
+        if sizes < EPSILON do
+            return 0
+        end
+        return math.acos(math.clamp(this.dot(other) / sizes, -1.0, 1.0)) / DEGREES
     end
     # The cells one step away along each axis: right, left, up, down, forward, backward.
     function neighbors() returns vector3[]
@@ -453,6 +558,25 @@ struct vector4
     end
     function clamp(vector4 low, vector4 high) returns vector4
         return this.max(low).min(high)
+    end
+    # The same direction with length 1 (a zero vector stays zero).
+    function normalized() returns vector4
+        var size = this.length()
+        if size < EPSILON do
+            return vector4()
+        end
+        return this / size
+    end
+    # The point a fraction `t` of the way to `to` (0 is this, 1 is `to`).
+    function lerp(vector4 to, double t) returns vector4
+        return this + (to - this) * t
+    end
+    # x, y, z divided by w: the point a projection matrix's output stands for.
+    function projected() returns vector3
+        if absolute(this.w) < EPSILON do
+            return this.xyz()
+        end
+        return vector3(this.x / this.w, this.y / this.w, this.z / this.w)
     end
     # The cells one step away along each axis: right, left, up, down, forward, backward, ana, kata.
     function neighbors() returns vector4[]

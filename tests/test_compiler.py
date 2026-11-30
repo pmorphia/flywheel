@@ -4685,20 +4685,20 @@ print web.static("/assets", "public", {port})
                          result.stderr)
 
     def test_vecmath_and_reexports(self):
-        self.source.write_text('import vecmath.*\nimport math\nvar a = Vec3(1, 2, 3)\nprint a + Vec3(1, 1, 1) * 2, 2 * a, a.cross(Vec3(0, 1, 0)), a.dot(a)\nvar m = Mat4.translation(Vec3(10, 0, 0)) * Mat4.rotation(Vec3(0, 1, 0), 90)\nprint m.transform_point(Vec3(1, 0, 0))\nvar inv = m.inverted()\nprint inv.transform_point(m.transform_point(a))\nprint (m * inv) == Mat4()\nvar q = Quat.from_axis_angle(Vec3(0, 1, 0), 90)\nprint q.rotate(Vec3(1, 0, 0)), q.to_matrix().transform_direction(Vec3(1, 0, 0))\nprint q.slerp(Quat(), 0.5).angle(), q.angle(), q.axis()\nprint Quat.between(Vec3(1, 0, 0), Vec3(0, 0, 1)).rotate(Vec3(1, 0, 0))\nvar p = Mat4.perspective(60, 16 / 9.0, 0.1, 100) * Mat4.look_at(Vec3(0, 0, 5), Vec3(0, 0, 0), Vec3(0, 1, 0))\nprint p.transform_point(Vec3(0, 0, 0)).z\nprint Vec2(3, 4).length(), Vec2.from_angle(90), m.at(0, 3), m.values().length\nprint Mat4().determinant(), Mat4.scaling(Vec3(2, 3, 4)).determinant()\n', encoding="utf-8")
+        self.source.write_text('import vecmath.*\nimport math\nvar a = vector3(1, 2, 3)\nprint a + vector3(1, 1, 1) * 2, 2 * a, a.cross(vector3(0, 1, 0)), a.dot(a)\nvar m = Mat4.translation(vector3(10, 0, 0)) * Mat4.rotation(vector3(0, 1, 0), 90)\nprint m.transform_point(vector3(1, 0, 0))\nvar inv = m.inverted()\nprint inv.transform_point(m.transform_point(a))\nprint (m * inv) == Mat4()\nvar q = Quat.from_axis_angle(vector3(0, 1, 0), 90)\nprint q.rotate(vector3(1, 0, 0)), q.to_matrix().transform_direction(vector3(1, 0, 0))\nprint q.slerp(Quat(), 0.5).angle(), q.angle(), q.axis()\nprint Quat.between(vector3(1, 0, 0), vector3(0, 0, 1)).rotate(vector3(1, 0, 0))\nvar p = Mat4.perspective(60, 16 / 9.0, 0.1, 100) * Mat4.look_at(vector3(0, 0, 5), vector3(0, 0, 0), vector3(0, 1, 0))\nprint p.transform_point(vector3(0, 0, 0)).z\nprint vector2(3, 4).length(), vector2.from_angle(90), m.at(0, 3), m.values().length\nprint Mat4().determinant(), Mat4.scaling(vector3(2, 3, 4)).determinant()\n', encoding="utf-8")
         result = subprocess.run([COMPILER, "--run", self.source], capture_output=True, text=True, timeout=180)
         # Rotations leave rounding noise near 1e-16 whose sign depends on the C library's sin and
         # cos (MSVC's differ from glibc's in the last bit); such values compare as 0.
         noise = lambda text: re.sub(r"-?\d\.\d+e-1[5-7]", "0", text)
         result.stdout = noise(result.stdout)
-        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, noise('Vec3(x=3, y=4, z=5) Vec3(x=2, y=4, z=6) Vec3(x=-3, y=0, z=1) 14\nVec3(x=10, y=0, z=-1)\nVec3(x=1, y=2, z=3)\ntrue\nVec3(x=2.22044604925031e-16, y=0, z=-1) Vec3(x=2.22044604925031e-16, y=0, z=-1)\n45 90 Vec3(x=0, y=1, z=0)\nVec3(x=2.22044604925031e-16, y=0, z=1)\n0.961961961961962\n5 Vec2(x=6.12323399573677e-17, y=1) 10 16\n1 24\n'), ""))
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, noise('<vector3 x=3 y=4 z=5> <vector3 x=2 y=4 z=6> <vector3 x=-3 y=0 z=1> 14\n<vector3 x=10 y=0 z=-1>\n<vector3 x=1 y=2 z=3>\ntrue\n<vector3 x=2.22044604925031e-16 y=0 z=-1> <vector3 x=2.22044604925031e-16 y=0 z=-1>\n45 90 <vector3 x=0 y=1 z=0>\n<vector3 x=2.22044604925031e-16 y=0 z=1>\n0.961961961961962\n5 <vector2 x=6.12323399573677e-17 y=1> 10 16\n1 24\n'), ""))
         # `public import name.*` makes a module's names part of the importing module's.
-        (self.root / "shapes.fw").write_text("public import vecmath.*\nfunction origin() returns Vec2\n"
-                                            "    return Vec2(0, 0)\nend\n", encoding="utf-8")
-        self.source.write_text("import shapes\nimport vecmath\nvecmath.Vec2 p = shapes.Vec2(1, 2) + "
-                               "shapes.origin()\nprint p, shapes.Mat4().m0\n", encoding="utf-8")
+        (self.root / "shapes.fw").write_text("public import vecmath.*\nfunction turn() returns Quat\n"
+                                            "    return Quat.from_axis_angle(<vector3 0 1 0>, 90)\nend\n", encoding="utf-8")
+        self.source.write_text("import shapes\nimport vecmath\nvecmath.Quat q = shapes.Quat() * "
+                               "shapes.turn()\nprint q.angle(), shapes.Mat4().m0\n", encoding="utf-8")
         result = subprocess.run([COMPILER, "--run", self.source], capture_output=True, text=True, timeout=180)
-        self.assertEqual((result.returncode, result.stdout), (0, "Vec2(x=1, y=2) 1\n"), result.stderr)
+        self.assertEqual((result.returncode, result.stdout), (0, "90 1\n"), result.stderr)
         (self.root / "shapes.fw").write_text("public import vecmath\n", encoding="utf-8")
         result = subprocess.run([COMPILER, "--check", self.source], capture_output=True, text=True, timeout=180)
         self.assertIn("write `public import vecmath.*`", result.stderr)
@@ -5128,6 +5128,14 @@ POSITIVE.update({
         'print Day(2)..Day(4)\nfor d in Day(1)..Day(2) run print d\n',
         '(<vector2 x=0 y=0>, <vector2 x=0 y=1>, <vector2 x=1 y=1>) 3 <vector2 x=1 y=1> true false\n'
         '<vector2 x=0 y=0>\n<vector2 x=0 y=1>\n<vector2 x=0 y=2>\n(<vector4 x=1 y=2 z=3 w=4>,) (0, 1, 2)\n[2, 3, 4]\n1\n2\n'),
+    # Geometry on the built-in vectors (vecmath's Mat4 and Quat take them).
+    "vector_geometry": (
+        'var a = <vector3 3 4 0>\nprint a.normalized(), a.lerp(vector3(), 0.5), a.limited(1), a.toward(vector3(), 2), a.angle_to(<vector3 0 0 1>)\n'
+        'var b = <vector2 0 1>\nprint b.angle(), vector2.from_angle(0), b.cross(<vector2 1 0>), b.reflected(<vector2 0 -1>), vector2(2, 0).rotated(180).x\n'
+        'print <vector4 2 4 6 2>.projected(), vector4().normalized(), <vector4 0 0 0 4>.lerp(vector4(), 0.25)\nvar p = a\np .= normalized()\nprint p, vector2().toward(<vector2 3 4>, 10)\n',
+        '<vector3 x=0.6 y=0.8 z=0> <vector3 x=1.5 y=2 z=0> <vector3 x=0.6 y=0.8 z=0> <vector3 x=1.8 y=2.4 z=0> 90\n'
+        '90 <vector2 x=1 y=0> -1 <vector2 x=0 y=-1> -2\n'
+        '<vector3 x=1 y=2 z=3> <vector4 x=0 y=0 z=0 w=0> <vector4 x=0 y=0 z=0 w=3>\n<vector3 x=0.6 y=0.8 z=0> <vector2 x=3 y=4>\n'),
     "prelude_from_interpolation": ('var xs = [1, 2, 3]\nprint "{xs[1:]} {2 ** 3} {<vector2 x=1>}"\n',
                                    '[2, 3] 8 <vector2 x=1 y=0>\n'),
 })

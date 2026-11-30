@@ -228,7 +228,7 @@ print <vector2 x=0 y=0>..<vector2 x=2 y=2>
 for cell in spawn..goal run visit(cell)
 ```
 
-Also: `+` and `-` (vectors), unary `-`, `*`, `/`, and `//` (floored) by a number, `==`, `dot`, `cross` (vector3), `length()`, `length_squared()`, `distance(other)`, `manhattan(other)` (steps along the grid), `chebyshev(other)` (king moves), `abs()`, `sign()`, `min(other)`, `max(other)`, `clamp(low, high)`, `scaled(other)` (component by component), `neighbors()` (the cells one step away along each axis), `turned_left()`/`turned_right()` (vector2), `extend(n)` (one dimension more), `xy()`/`xyz()` (fewer), and `to_array()`. They print as their markup: `<vector2 x=1 y=2>`, `<vector2 x=0.5 y=-2>`.
+Also: `+` and `-` (vectors), unary `-`, `*`, `/`, and `//` (floored) by a number, `==`, `dot`, `cross` (vector3), `length()`, `length_squared()`, `normalized()` (length 1; zero stays zero), `lerp(to, t)`, `distance(other)`, `manhattan(other)` (steps along the grid), `chebyshev(other)` (king moves), `abs()`, `sign()`, `min(other)`, `max(other)`, `clamp(low, high)`, `scaled(other)` (component by component), `neighbors()` (the cells one step away along each axis), `turned_left()`/`turned_right()` (vector2), `toward(to, step)` (at most `step` closer), `limited(length)`, `reflected(normal)`, and `angle_to(other)` (degrees; vector2 and vector3), `angle()`, `rotated(degrees)`, `cross(other)` (a number), and `vector2.from_angle(degrees)` (vector2: counterclockwise from +x with y up), `projected()` (vector4: x, y, z divided by w), `extend(n)` (one dimension more), `xy()`/`xyz()` (fewer), and `to_array()`. They print as their markup: `<vector2 x=1 y=2>`, `<vector2 x=0.5 y=-2>`.
 
 ## Inheritance
 

@@ -1,250 +1,17 @@
-# Vectors, matrices, and quaternions for games and graphics.
+# Matrices and quaternions for games and graphics, over the built-in vector3 and vector4.
 #
 #     import vecmath.*
-#     var p = Vec3(1, 2, 3) + Vec3(0, 1, 0) * 2
-#     var turn = Quat.from_axis_angle(Vec3(0, 1, 0), 90)
+#     var p = <vector3 1 2 3> + <vector3 0 1 0> * 2
+#     var turn = Quat.from_axis_angle(<vector3 0 1 0>, 90)
 #     var model = Mat4.translation(p) * turn.to_matrix()
 #
-# Every type is a struct: values are copied like numbers and cost nothing to create, so a loop
-# over thousands of positions allocates nothing. Angles are in degrees. Matrices are column-major
-# (the layout OpenGL, Vulkan, and Metal shaders read) and multiply column vectors: `a * b`
-# applies b first, then a. Vec2 uses screen conventions (y down, angles clockwise from +x);
-# Vec3 has y up.
+# Both types are structs: values are copied like numbers and cost nothing to create. Angles are
+# in degrees. Matrices are column-major (the layout OpenGL, Vulkan, and Metal shaders read) and
+# multiply column vectors: `a * b` applies b first, then a. y is up.
 import math
 
 private const double EPSILON = 0.000000001
 private const double DEGREES = math.PI / 180
-
-# A point or direction in 2D.
-struct Vec2
-    double x = 0
-    double y = 0
-
-    function operator +(Vec2 other) returns Vec2
-        return Vec2(this.x + other.x, this.y + other.y)
-    end
-    function operator -(Vec2 other) returns Vec2
-        return Vec2(this.x - other.x, this.y - other.y)
-    end
-    function operator *(double k) returns Vec2
-        return Vec2(this.x * k, this.y * k)
-    end
-    function operator /(double k) returns Vec2
-        return Vec2(this.x / k, this.y / k)
-    end
-    function operator -() returns Vec2
-        return Vec2(-this.x, -this.y)
-    end
-    function length() returns double
-        return math.sqrt(this.x * this.x + this.y * this.y)
-    end
-    function length_squared() returns double
-        return this.x * this.x + this.y * this.y
-    end
-    # The same direction with length 1 (a zero vector stays zero).
-    function normalized() returns Vec2
-        var size = this.length()
-        if size < EPSILON do
-            return Vec2(0, 0)
-        end
-        return Vec2(this.x / size, this.y / size)
-    end
-    function dot(Vec2 other) returns double
-        return this.x * other.x + this.y * other.y
-    end
-    # The z of the 3D cross product: positive when `other` is clockwise from this (y down).
-    function cross(Vec2 other) returns double
-        return this.x * other.y - this.y * other.x
-    end
-    function distance(Vec2 other) returns double
-        return (this - other).length()
-    end
-    # The angle of the vector in degrees, clockwise from +x (y points down).
-    function angle() returns double
-        return math.atan2(this.y, this.x) / DEGREES
-    end
-    function rotated(double degrees) returns Vec2
-        var a = degrees * DEGREES
-        var c = math.cos(a)
-        var s = math.sin(a)
-        return Vec2(this.x * c - this.y * s, this.x * s + this.y * c)
-    end
-    # The vector turned a quarter clockwise.
-    function perpendicular() returns Vec2
-        return Vec2(-this.y, this.x)
-    end
-    # Bounced off a surface with this unit normal.
-    function reflected(Vec2 normal) returns Vec2
-        return this - normal * (2 * this.dot(normal))
-    end
-    # Each component multiplied by the other's.
-    function scaled(Vec2 other) returns Vec2
-        return Vec2(this.x * other.x, this.y * other.y)
-    end
-    function lerp(Vec2 to, double t) returns Vec2
-        return Vec2(this.x + (to.x - this.x) * t, this.y + (to.y - this.y) * t)
-    end
-    # At most `step` closer to `to`.
-    function toward(Vec2 to, double step) returns Vec2
-        var delta = to - this
-        var distance = delta.length()
-        if distance <= step or distance < EPSILON do
-            return to
-        end
-        return this + delta * (step / distance)
-    end
-    # The vector cut down to at most `limit` long.
-    function limited(double limit) returns Vec2
-        var size = this.length()
-        if size <= limit or size < EPSILON do
-            return this
-        end
-        return this * (limit / size)
-    end
-    function extend(double z) returns Vec3
-        return Vec3(this.x, this.y, z)
-    end
-    # The unit vector at an angle in degrees.
-    static function from_angle(double degrees) returns Vec2
-        var a = degrees * DEGREES
-        return Vec2(math.cos(a), math.sin(a))
-    end
-end
-
-# A point or direction in 3D (y is up).
-struct Vec3
-    double x = 0
-    double y = 0
-    double z = 0
-
-    function operator +(Vec3 other) returns Vec3
-        return Vec3(this.x + other.x, this.y + other.y, this.z + other.z)
-    end
-    function operator -(Vec3 other) returns Vec3
-        return Vec3(this.x - other.x, this.y - other.y, this.z - other.z)
-    end
-    function operator *(double k) returns Vec3
-        return Vec3(this.x * k, this.y * k, this.z * k)
-    end
-    function operator /(double k) returns Vec3
-        return Vec3(this.x / k, this.y / k, this.z / k)
-    end
-    function operator -() returns Vec3
-        return Vec3(-this.x, -this.y, -this.z)
-    end
-    function length() returns double
-        return math.sqrt(this.x * this.x + this.y * this.y + this.z * this.z)
-    end
-    function length_squared() returns double
-        return this.x * this.x + this.y * this.y + this.z * this.z
-    end
-    function normalized() returns Vec3
-        var size = this.length()
-        if size < EPSILON do
-            return Vec3(0, 0, 0)
-        end
-        return Vec3(this.x / size, this.y / size, this.z / size)
-    end
-    function dot(Vec3 other) returns double
-        return this.x * other.x + this.y * other.y + this.z * other.z
-    end
-    function cross(Vec3 other) returns Vec3
-        return Vec3(this.y * other.z - this.z * other.y, this.z * other.x - this.x * other.z,
-            this.x * other.y - this.y * other.x)
-    end
-    function distance(Vec3 other) returns double
-        return (this - other).length()
-    end
-    function reflected(Vec3 normal) returns Vec3
-        return this - normal * (2 * this.dot(normal))
-    end
-    function scaled(Vec3 other) returns Vec3
-        return Vec3(this.x * other.x, this.y * other.y, this.z * other.z)
-    end
-    function lerp(Vec3 to, double t) returns Vec3
-        return Vec3(this.x + (to.x - this.x) * t, this.y + (to.y - this.y) * t,
-            this.z + (to.z - this.z) * t)
-    end
-    function toward(Vec3 to, double step) returns Vec3
-        var delta = to - this
-        var distance = delta.length()
-        if distance <= step or distance < EPSILON do
-            return to
-        end
-        return this + delta * (step / distance)
-    end
-    function limited(double limit) returns Vec3
-        var size = this.length()
-        if size <= limit or size < EPSILON do
-            return this
-        end
-        return this * (limit / size)
-    end
-    # The angle between two directions, in degrees.
-    function angle_to(Vec3 other) returns double
-        var sizes = this.length() * other.length()
-        if sizes < EPSILON do
-            return 0
-        end
-        return math.acos(math.clamp(this.dot(other) / sizes, -1.0, 1.0)) / DEGREES
-    end
-    function xy() returns Vec2
-        return Vec2(this.x, this.y)
-    end
-    function extend(double w) returns Vec4
-        return Vec4(this.x, this.y, this.z, w)
-    end
-end
-
-# Four components: a point (w = 1) or direction (w = 0) for a Mat4, or a color.
-struct Vec4
-    double x = 0
-    double y = 0
-    double z = 0
-    double w = 0
-
-    function operator +(Vec4 other) returns Vec4
-        return Vec4(this.x + other.x, this.y + other.y, this.z + other.z, this.w + other.w)
-    end
-    function operator -(Vec4 other) returns Vec4
-        return Vec4(this.x - other.x, this.y - other.y, this.z - other.z, this.w - other.w)
-    end
-    function operator *(double k) returns Vec4
-        return Vec4(this.x * k, this.y * k, this.z * k, this.w * k)
-    end
-    function operator /(double k) returns Vec4
-        return Vec4(this.x / k, this.y / k, this.z / k, this.w / k)
-    end
-    function operator -() returns Vec4
-        return Vec4(-this.x, -this.y, -this.z, -this.w)
-    end
-    function dot(Vec4 other) returns double
-        return this.x * other.x + this.y * other.y + this.z * other.z + this.w * other.w
-    end
-    function length() returns double
-        return math.sqrt(this.dot(this))
-    end
-    function normalized() returns Vec4
-        var size = this.length()
-        if size < EPSILON do
-            return Vec4(0, 0, 0, 0)
-        end
-        return this / size
-    end
-    function lerp(Vec4 to, double t) returns Vec4
-        return this + (to - this) * t
-    end
-    function xyz() returns Vec3
-        return Vec3(this.x, this.y, this.z)
-    end
-    # x, y, z divided by w: a projected point.
-    function projected() returns Vec3
-        if math.abs(this.w) < EPSILON do
-            return Vec3(this.x, this.y, this.z)
-        end
-        return Vec3(this.x / this.w, this.y / this.w, this.z / this.w)
-    end
-end
 
 # A 4x4 matrix in column-major order: m0..m3 is the first column, m12..m14 the translation.
 # `Mat4()` is the identity.
@@ -272,11 +39,11 @@ struct Mat4
         return [this.m0, this.m1, this.m2, this.m3, this.m4, this.m5, this.m6, this.m7, this.m8,
             this.m9, this.m10, this.m11, this.m12, this.m13, this.m14, this.m15][i]
     end
-    function row(int r) returns Vec4
-        return Vec4(this.at(r, 0), this.at(r, 1), this.at(r, 2), this.at(r, 3))
+    function row(int r) returns vector4
+        return vector4(this.at(r, 0), this.at(r, 1), this.at(r, 2), this.at(r, 3))
     end
-    function column(int c) returns Vec4
-        return Vec4(this.at(0, c), this.at(1, c), this.at(2, c), this.at(3, c))
+    function column(int c) returns vector4
+        return vector4(this.at(0, c), this.at(1, c), this.at(2, c), this.at(3, c))
     end
     # `a * b` applies b, then a.
     function operator *(Mat4 b) returns Mat4
@@ -299,19 +66,19 @@ struct Mat4
             a.m2 * b.m12 + a.m6 * b.m13 + a.m10 * b.m14 + a.m14 * b.m15,
             a.m3 * b.m12 + a.m7 * b.m13 + a.m11 * b.m14 + a.m15 * b.m15)
     end
-    function transform(Vec4 v) returns Vec4
-        return Vec4(this.m0 * v.x + this.m4 * v.y + this.m8 * v.z + this.m12 * v.w,
+    function transform(vector4 v) returns vector4
+        return vector4(this.m0 * v.x + this.m4 * v.y + this.m8 * v.z + this.m12 * v.w,
             this.m1 * v.x + this.m5 * v.y + this.m9 * v.z + this.m13 * v.w,
             this.m2 * v.x + this.m6 * v.y + this.m10 * v.z + this.m14 * v.w,
             this.m3 * v.x + this.m7 * v.y + this.m11 * v.z + this.m15 * v.w)
     end
     # A point (w = 1), divided by the resulting w for projections.
-    function transform_point(Vec3 p) returns Vec3
-        return this.transform(Vec4(p.x, p.y, p.z, 1)).projected()
+    function transform_point(vector3 p) returns vector3
+        return this.transform(vector4(p.x, p.y, p.z, 1)).projected()
     end
     # A direction (w = 0): rotation and scale, no translation.
-    function transform_direction(Vec3 d) returns Vec3
-        return this.transform(Vec4(d.x, d.y, d.z, 0)).xyz()
+    function transform_direction(vector3 d) returns vector3
+        return this.transform(vector4(d.x, d.y, d.z, 0)).xyz()
     end
     function transposed() returns Mat4
         return Mat4(this.m0, this.m4, this.m8, this.m12, this.m1, this.m5, this.m9, this.m13,
@@ -371,13 +138,13 @@ struct Mat4
             (-a.m2 * s4 + a.m6 * s2 - a.m14 * s0) * k,
             (a.m2 * s3 - a.m6 * s1 + a.m10 * s0) * k)
     end
-    function translated(Vec3 by) returns Mat4
+    function translated(vector3 by) returns Mat4
         return Mat4.translation(by) * this
     end
-    function rotated(Vec3 axis, double degrees) returns Mat4
+    function rotated(vector3 axis, double degrees) returns Mat4
         return Mat4.rotation(axis, degrees) * this
     end
-    function scaled(Vec3 by) returns Mat4
+    function scaled(vector3 by) returns Mat4
         return Mat4.scaling(by) * this
     end
     # The 16 numbers in column-major order, for uniforms and native code.
@@ -389,14 +156,14 @@ struct Mat4
     static function identity() returns Mat4
         return Mat4()
     end
-    static function translation(Vec3 by) returns Mat4
+    static function translation(vector3 by) returns Mat4
         return Mat4(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, by.x, by.y, by.z, 1)
     end
-    static function scaling(Vec3 by) returns Mat4
+    static function scaling(vector3 by) returns Mat4
         return Mat4(by.x, 0, 0, 0, 0, by.y, 0, 0, 0, 0, by.z, 0, 0, 0, 0, 1)
     end
     # A rotation by `degrees` around `axis` (counterclockwise looking down the axis).
-    static function rotation(Vec3 axis, double degrees) returns Mat4
+    static function rotation(vector3 axis, double degrees) returns Mat4
         var n = axis.normalized()
         var a = degrees * DEGREES
         var c = math.cos(a)
@@ -424,7 +191,7 @@ struct Mat4
             -(top + bottom) / h, -(far + near) / d, 1)
     end
     # A view matrix for a camera at `eye` looking at `target`.
-    static function look_at(Vec3 eye, Vec3 target, Vec3 up) returns Mat4
+    static function look_at(vector3 eye, vector3 target, vector3 up) returns Mat4
         var f = (target - eye).normalized()
         var s = f.cross(up).normalized()
         var u = s.cross(f)
@@ -476,8 +243,8 @@ struct Quat
         return Quat(-this.x / d, -this.y / d, -this.z / d, this.w / d)
     end
     # A vector turned by this rotation.
-    function rotate(Vec3 v) returns Vec3
-        var q = Vec3(this.x, this.y, this.z)
+    function rotate(vector3 v) returns vector3
+        var q = vector3(this.x, this.y, this.z)
         var t = q.cross(v) * 2
         return v + t * this.w + q.cross(t)
     end
@@ -517,13 +284,13 @@ struct Quat
             0, 0, 0, 1)
     end
     # The axis (unit length) and angle in degrees.
-    function axis() returns Vec3
+    function axis() returns vector3
         var q = this.normalized()
         var s = math.sqrt(math.max(1 - q.w * q.w, 0.0))
         if s < EPSILON do
-            return Vec3(1, 0, 0)
+            return vector3(1, 0, 0)
         end
-        return Vec3(q.x / s, q.y / s, q.z / s)
+        return vector3(q.x / s, q.y / s, q.z / s)
     end
     function angle() returns double
         return 2 * math.acos(math.clamp(this.normalized().w, -1.0, 1.0)) / DEGREES
@@ -532,7 +299,7 @@ struct Quat
     static function identity() returns Quat
         return Quat()
     end
-    static function from_axis_angle(Vec3 axis, double degrees) returns Quat
+    static function from_axis_angle(vector3 axis, double degrees) returns Quat
         var n = axis.normalized()
         var half = degrees * DEGREES / 2
         var s = math.sin(half)
@@ -541,18 +308,18 @@ struct Quat
     # Turns around x (pitch), then y (yaw), then z (roll), in degrees: the rotation applied
     # last is listed last.
     static function from_euler(double pitch, double yaw, double roll) returns Quat
-        return Quat.from_axis_angle(Vec3(0, 0, 1), roll) * Quat.from_axis_angle(Vec3(0, 1, 0), yaw) *
-            Quat.from_axis_angle(Vec3(1, 0, 0), pitch)
+        return Quat.from_axis_angle(vector3(0, 0, 1), roll) * Quat.from_axis_angle(vector3(0, 1, 0), yaw) *
+            Quat.from_axis_angle(vector3(1, 0, 0), pitch)
     end
     # The rotation that turns direction `from` onto direction `to`.
-    static function between(Vec3 from, Vec3 to) returns Quat
+    static function between(vector3 from, vector3 to) returns Quat
         var a = from.normalized()
         var b = to.normalized()
         var d = a.dot(b)
         if d < -0.999999 do
-            var axis = Vec3(1, 0, 0).cross(a)
+            var axis = vector3(1, 0, 0).cross(a)
             if axis.length() < 0.000001 do
-                axis = Vec3(0, 1, 0).cross(a)
+                axis = vector3(0, 1, 0).cross(a)
             end
             return Quat.from_axis_angle(axis, 180)
         end

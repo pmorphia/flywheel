@@ -228,7 +228,7 @@ end
 ap.close()
 ```
 
-Game math is built in: `import vecmath.*` gives `Vec2`, `Vec3`, `Vec4`, `Mat4`, and `Quat` structs with operators, which Aperture shares. Arrays of structs and numbers are stored as one contiguous block, so updating tens of thousands of particles a frame allocates nothing, and C libraries take those arrays, structs by value, and Flywheel functions as callbacks directly (see [native imports](docs/modules.md#structs-arrays-and-callbacks)). `flywheel --new --game NAME` starts a game project.
+Game math is built in: `vector2`, `vector3`, and `vector4` (`<vector3 0 1 0>`) need no import and carry `normalized`, `lerp`, `cross`, and the rest, and `import vecmath.*` adds `Mat4` and `Quat` over them; Aperture uses the same types. Arrays of structs and numbers are stored as one contiguous block, so updating tens of thousands of particles a frame allocates nothing, and C libraries take those arrays, structs by value, and Flywheel functions as callbacks directly (see [native imports](docs/modules.md#structs-arrays-and-callbacks)). `flywheel --new --game NAME` starts a game project.
 
 For animated pages rather than games, desktop windows call `window.on_frame(function(double elapsed) ...)` once per display frame and change the page in place; see [desktop windows](docs/desktop.md#animation).
 
