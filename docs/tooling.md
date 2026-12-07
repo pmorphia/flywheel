@@ -8,6 +8,7 @@ Every `flywheel` command is a flag. Without a mode flag, the source file is comp
 | --- | --- |
 | `-r`, `--run` | compile and run (the default) |
 | `-b`, `--build` | write an executable (`-o FILE`) |
+| `--web` | build for the browser: `FILE.html`, `.js`, `.wasm`, and `.data` (see [the web](web.md)) |
 | `-c`, `--check` | type-check without running (`--emit-ir FILE`) |
 | `-d`, `--desktop` | show the returned page in a window |
 | `-s`, `--serve` | serve the returned page over HTTP (`--port N`, `--host H`) |

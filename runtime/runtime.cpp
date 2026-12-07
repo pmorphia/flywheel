@@ -28,6 +28,9 @@
 #include <vector>
 
 #include "flywheel/diagnostic.hpp"
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 
 // Where generated code saw an error and passed it on: one constant per check site (see
 // Compiler::traceSite). The sites an error passes through, innermost first, are its traceback.
@@ -119,7 +122,8 @@ struct ElementEvent {
     Slot handler;
 };
 struct Object {
-    std::atomic<size_t> refs{1};
+    // 64-bit on every target, so the fields below sit at the same offsets on wasm32 as on 64-bit.
+    std::atomic<uint64_t> refs{1};
     enum Kind {
         String,
         Array,
@@ -143,8 +147,8 @@ struct Object {
     // Set by freeze(): arrays, maps, and sets reject every later change.
     std::atomic<bool> frozenFlag{false};
     uint8_t flatBounces = 0; // times the flat block was turned back into slots
-    uint8_t *flatData = nullptr;
-    size_t flatCount = 0, flatCapacity = 0;
+    alignas(8) uint8_t *flatData = nullptr;
+    uint64_t flatCount = 0, flatCapacity = 0;
     const FlatLayout *flatLayout = nullptr;
     uint8_t *flatRetired = nullptr; // a block replaced while other threads ran; freed with the object
     std::unique_ptr<DesktopState> desktop;
@@ -207,7 +211,7 @@ struct Object {
     ~Object();
 };
 // Generated code reads these fields at fixed offsets (src/compiler.cpp, flat arrays).
-static_assert(sizeof(std::atomic<bool>) == 1 && sizeof(std::atomic<size_t>) == 8 &&
+static_assert(sizeof(std::atomic<bool>) == 1 && sizeof(std::atomic<uint64_t>) == 8 &&
               sizeof(std::atomic<int64_t>) == 8, "flat array layout");
 // Fields only some objects need: element event handlers, native resources (files, sockets,
 // threads), and the hashing state of maps with tuple, class, or enum keys.
@@ -1372,7 +1376,12 @@ void fw_sleep(double seconds) {
     try {
         if (!std::isfinite(seconds) || seconds < 0)
             fail("invalid sleep duration", "NumericError");
+#ifdef __EMSCRIPTEN__
+        // Yields to the browser (through Asyncify) instead of blocking the page.
+        emscripten_sleep(static_cast<unsigned>(std::min(seconds * 1000.0, 4.0e9)));
+#else
         std::this_thread::sleep_for(std::chrono::duration<double>(seconds));
+#endif
     } catch (const NativeFailure &e) {
         recordFailure(e.type, e.message);
         return;

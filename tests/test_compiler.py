@@ -3536,6 +3536,49 @@ class CompilerTests(unittest.TestCase):
             process.communicate(timeout=5)
             reader.join(timeout=5)
 
+    def test_web_build(self):
+        # flywheel --web: wasm through Emscripten, run here under node. Skipped without them.
+        if shutil.which("node") is None:
+            self.skipTest("node is not installed")
+        (self.root / "data.txt").write_text("from /app", encoding="utf-8")
+        self.source.write_text(
+            "import fs\nimport time\nimport thread\n"
+            "class P\n    int x\n    double y\nend\n"
+            "P[] ps = []\nfor i in 0..<4 do\n    ps.push(P(i, double(i) * 1.5))\nend\n"
+            "print ps.length, ps[3].y, fs.read(\"data.txt\")\n"
+            "time.sleep(0.01)\n"
+            "function work() returns int\n    return 6 * 7\nend\n"
+            "print (spawn work()).join()\n"
+            "thread.channel<int> c = thread.channel(1)\nc.send(1)\n"
+            "try\n    c.send(2)\ncatch e\n    print \"full\"\nend\n"
+            "try\n    throw \"Boom\" with \"went boom\"\ncatch \"Boom\" e\n    print e.message\nend\n"
+            "import os\ntry\n    os.run([\"ls\"])\ncatch \"ProcessError\" e\n    print \"no processes\"\nend\n",
+            encoding="utf-8",
+        )
+        result = self.command("--web", self.source, "-o", self.root / "out" / "case.js")
+        if result.returncode and ("Emscripten" in result.stderr or "web runtime" in result.stderr):
+            self.skipTest("Flywheel was built without the web runtime, or Emscripten is missing")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for name in ("case.js", "case.wasm", "case.data"):
+            self.assertTrue((self.root / "out" / name).exists(), name)
+        # From another directory: the .data file is found beside the script.
+        run = subprocess.run(
+            ["node", str(self.root / "out" / "case.js")],
+            cwd=tempfile.gettempdir(),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=60,
+        )
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout, "4 4.5 from /app\n42\nfull\nwent boom\nno processes\n")
+        # An HTML page by default.
+        result = self.command("--web", self.source)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        page = (self.root / "case.html").read_text(encoding="utf-8")
+        self.assertRegex(page, r'id="?canvas')  # emcc minifies the page
+        self.assertIn("case.js", page)
+
     def test_process_streams(self):
         script = "import os, sys; print(sys.stdin.readline().strip()); print(os.environ['FW_PROCESS_TEST']); print('child error', file=sys.stderr)"
         source = (

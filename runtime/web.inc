@@ -875,6 +875,9 @@ HttpServer &listener(int64_t port, const std::string &host) {
     hints.ai_socktype = SOCK_STREAM;
     hints.ai_flags = AI_PASSIVE | AI_NUMERICSERV;
     auto service = std::to_string(port);
+#ifdef __EMSCRIPTEN__
+    fail("a --web program cannot serve HTTP (a page cannot listen for connections)");
+#endif
     if (getaddrinfo(host.c_str(), service.c_str(), &hints, &found) != 0 || !found)
         fail("cannot resolve HTTP host '" + host + "'");
     std::unique_ptr<addrinfo, void (*)(addrinfo *)> addresses(found, freeaddrinfo);

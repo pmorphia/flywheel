@@ -303,6 +303,196 @@ std::optional<int> runInProcess(const std::string &object, std::vector<std::stri
     return 128 + signal;
 }
 #endif
+// The installed web runtime (lib/web) or the build tree's.
+fs::path webRuntimePath(const char *executable) {
+    auto found = llvm::sys::findProgramByName(executable);
+    auto binary = fs::absolute(found ? fs::path(*found) : fs::path(executable));
+    auto installed = binary.parent_path() / ".." / "lib" / "web" / "libflywheel_runtime.a";
+    if (fs::exists(installed))
+        return installed;
+    if (*FW_WEB_RUNTIME && fs::exists(FW_WEB_RUNTIME))
+        return FW_WEB_RUNTIME;
+    throw std::runtime_error("--web: this Flywheel has no web runtime (it was built without "
+                             "Emscripten; rebuild it with Emscripten installed)");
+}
+// The page `flywheel --web` writes around the program: a canvas filling the window (SDL and
+// Aperture draw into #canvas) and a console that shows what the program prints.
+const char *webShell = R"html(<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{{ FW_TITLE }}}</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #111; color: #ddd; overflow: hidden;
+               font: 13px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  body { display: flex; align-items: center; justify-content: center; }
+  /* SDL sizes the canvas to the window the program opens; CSS must not size it. Until the
+     program draws, it is invisible but keeps its size (display: none would read as 0x0). */
+  #canvas { display: block; outline: none; max-width: 100vw; max-height: 100vh; }
+  #canvas:not(.used) { visibility: hidden; position: absolute; }
+  #output { position: fixed; inset: auto 0 0 0; max-height: 40vh; overflow: auto; margin: 0;
+            padding: 8px 12px; white-space: pre-wrap; background: rgba(0, 0, 0, .75); }
+  #output:empty { display: none; }
+  body:not(.graphics) #output { inset: 0; max-height: none; background: none; }
+  #status { position: fixed; top: 50%; left: 0; right: 0; text-align: center; }
+  #status:empty { display: none; }
+</style>
+</head>
+<body>
+<canvas id="canvas" tabindex="-1" oncontextmenu="event.preventDefault()"></canvas>
+<div id="status">Loading…</div>
+<pre id="output"></pre>
+<script>
+  var output = document.getElementById('output'), statusLine = document.getElementById('status');
+  function show(text, error) {
+    var line = document.createElement('span');
+    if (error) line.style.color = '#f88';
+    line.textContent = text.replace(/\x1b\[[0-9;]*m/g, '') + '\n';
+    output.appendChild(line);
+    output.scrollTop = output.scrollHeight;
+  }
+  var Module = {
+    canvas: (function () {
+      var canvas = document.getElementById('canvas');
+      canvas.addEventListener('webglcontextlost', function (e) {
+        show('The WebGL context was lost; reload the page.', true);
+        e.preventDefault();
+      });
+      return canvas;
+    })(),
+    print: function (text) { console.log(text); show(text); },
+    printErr: function (text) { console.error(text); show(text, true); },
+    setStatus: function (text) { statusLine.textContent = text.replace(/\(\d+\/\d+\)/, ''); },
+    onRuntimeInitialized: function () { statusLine.textContent = ''; },
+    onAbort: function (what) { statusLine.textContent = ''; show('Stopped: ' + what, true); }
+  };
+  // The program draws once it makes a GL context; until then the page is a console.
+  var getContext = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function () {
+    if (this.id === 'canvas') { this.classList.add('used'); document.body.classList.add('graphics'); }
+    return getContext.apply(this, arguments);
+  };
+</script>
+{{{ SCRIPT }}}
+</body>
+</html>
+)html";
+// --web: compiles for wasm32, links with emcc against the web runtime, and writes OUTPUT.html (with
+// OUTPUT.js and OUTPUT.wasm beside it, and OUTPUT.data with the program's files), or only the .js
+// and .wasm when OUTPUT ends in .js. The program's directory is preloaded at /app and is the
+// working directory, so relative paths (assets, data files) work as they do natively. Blocking
+// calls that wait for the next frame or for time to pass yield to the browser through Asyncify.
+int buildWeb(const std::string &filename, fw::Program program, fw::Options options,
+             std::string output, const char *argv0) {
+    auto runtime = webRuntimePath(argv0);
+    auto emcc = fw::emscriptenTool("em++");
+    auto foreign = fw::buildForeign(program.foreign, false, true);
+    Temp temp;
+    auto object = temp.path / "program.o";
+    options.object = object.string();
+    options.relocatable = true;
+    fw::compile(program, filename, options);
+    bool pseudo = filename.empty() || filename[0] == '<' || filename[0] == '[' ||
+                  filename.find("://") != std::string::npos;
+    auto stem = pseudo ? std::string("program") : fs::path(filename).stem().string();
+    fs::path target = fs::absolute(output.empty() ? stem : output);
+    auto extension = target.extension().string();
+    if (extension != ".html" && extension != ".js")
+        target += ".html";
+    fs::create_directories(target.parent_path());
+    std::vector<std::string> link = {object.string()};
+    link.insert(link.end(), foreign.inputs.begin(), foreign.inputs.end());
+    link.insert(link.end(), {runtime.string(), "-o", target.string()});
+    // The runtime uses C++ exceptions inside; Asyncify works with Emscripten's JS-based ones.
+    link.insert(link.end(), {"-fexceptions", "-sASYNCIFY=1", "-sASYNCIFY_STACK_SIZE=1048576",
+                             "-sSTACK_SIZE=4MB", "-sALLOW_MEMORY_GROWTH=1",
+                             "-sMAXIMUM_MEMORY=4GB", "-sFORCE_FILESYSTEM=1",
+                             "-sEXIT_RUNTIME=1", "-sMIN_WEBGL_VERSION=2",
+                             "-sMAX_WEBGL_VERSION=2", "-Wno-version-check"});
+    link.push_back(options.debug ? "-g" : options.optimization >= 3 ? "-O3" : "-O2");
+    link.insert(link.end(), foreign.flags.begin(), foreign.flags.end());
+    // The program's directory, minus version control and build output, becomes /app.
+    if (!pseudo) {
+        auto directory = fs::absolute(filename).parent_path();
+        std::uintmax_t bytes = 0;
+        std::error_code ec;
+        for (auto it = fs::recursive_directory_iterator(directory, ec);
+             it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            auto name = it->path().filename().string();
+            if (it->is_directory() && (name == ".git" || name == "node_modules" ||
+                                       name.rfind("build", 0) == 0)) {
+                link.push_back("--exclude-file=" + it->path().string());
+                it.disable_recursion_pending();
+            } else if (it->is_regular_file(ec)) {
+                // Earlier web builds (this one's included) are not part of the program: their
+                // .wasm and .data, and the .js and .html beside a .wasm of the same name.
+                auto path = it->path();
+                auto ext = path.extension();
+                auto wasm = fs::path(path).replace_extension(".wasm");
+                bool built = ext == ".wasm" || ext == ".data" ||
+                             ((ext == ".js" || ext == ".html") &&
+                              (fs::exists(wasm, ec) || (path.parent_path() == target.parent_path() &&
+                                                        path.stem() == target.stem())));
+                if (built)
+                    link.push_back("--exclude-file=" + path.string());
+                else
+                    bytes += it->file_size(ec);
+            }
+        }
+        if (bytes > 256u * 1024 * 1024)
+            std::cerr << "flywheel: warning: --web preloads " << (bytes >> 20) << " MB from "
+                      << directory.string() << " (everything under the program's directory)\n";
+        link.push_back("--preload-file=" + directory.string() + "@/app");
+    }
+    auto pre = temp.path / "pre.js";
+    // Query parameters named in capitals (page.html?APERTURE_FRAMES=60) are environment
+    // variables; the rest (?arg=a&arg=b) are program arguments.
+    // Under node, the .data file is found beside the script rather than in the working
+    // directory. The file packager runs before --pre-js code, so this goes ahead of everything.
+    auto externPre = temp.path / "extern-pre.js";
+    std::ofstream(externPre)
+        << "var Module = typeof Module !== 'undefined' ? Module : {};\n"
+           "if (typeof process === 'object' && typeof __dirname === 'string' && !Module.locateFile)\n"
+           "  Module.locateFile = function (path) { return require('path').join(__dirname, path); };\n";
+    link.push_back("--extern-pre-js=" + externPre.string());
+    std::ofstream(pre)
+        << "Module.preRun = (Module.preRun || []).concat(function () {\n"
+           "  try { FS.mkdirTree('/app'); } catch (e) {}\n"
+           "  FS.chdir('/app');\n"
+           "  if (typeof location === 'object' && location.search) {\n"
+           "    new URLSearchParams(location.search).forEach(function (value, name) {\n"
+           "      if (/^[A-Z][A-Z0-9_]*$/.test(name)) ENV[name] = value;\n"
+           "    });\n"
+           "  }\n"
+           "});\n"
+           "if (typeof location === 'object' && location.search && !Module.arguments)\n"
+           "  Module.arguments = new URLSearchParams(location.search).getAll('arg');\n";
+    link.push_back("--pre-js=" + pre.string());
+    if (extension != ".js") {
+        std::string shell = webShell;
+        auto at = shell.find("{{{ FW_TITLE }}}");
+        shell.replace(at, 16, pseudo ? std::string("Flywheel") : stem);
+        auto shellFile = temp.path / "shell.html";
+        std::ofstream(shellFile) << shell;
+        link.push_back("--shell-file=" + shellFile.string());
+    }
+    if (int linked = execute(emcc, link))
+        return linked;
+    // emcc's minifier writes `<!doctypehtml>`, which some tools do not recognize as HTML.
+    if (extension != ".js") {
+        std::ifstream in(target, std::ios::binary);
+        std::string page((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        in.close();
+        if (page.rfind("<!doctypehtml>", 0) == 0) {
+            page.replace(0, 14, "<!DOCTYPE html>");
+            std::ofstream(target, std::ios::binary) << page;
+        }
+    }
+    std::cerr << "flywheel: wrote " << target.string()
+              << (extension == ".js" ? "" : " (serve its directory over HTTP to open it)") << '\n';
+    return 0;
+}
 // Compiles `load()` and runs it (run, desktop, serve, desktop+serve), links it (build), or only
 // checks it (check). `load` is called again when the in-process JIT is unavailable, because
 // compilation consumes a program. `runSeconds`, when set, receives how long the program ran (not
@@ -326,6 +516,8 @@ int compileProgram(const std::string &command, const std::string &filename,
         fw::compile(program, filename, options);
         return 0;
     }
+    if (base.web)
+        return buildWeb(filename, std::move(program), base, output, argv0);
     auto runtime = runtimePath(argv0);
     auto options = base;
     options.desktopBackend = desktopPath(runtime);
@@ -919,14 +1111,17 @@ int main(int argc, char **argv) {
     std::string usage =
         "Usage: flywheel [flags] SOURCE [program arguments] [-- program arguments]\n"
         "\n"
-        "SOURCE is a .fw/.fly file, a directory with a source.fw, a URL (https, http, ftp, ftps,\n"
-        "sftp, ssh, scp, file), or - for standard input. Without a mode, SOURCE is compiled and\n"
-        "run. Short flags combine: `flywheel main.fw -dvust` updates Flywheel, prints its\n"
-        "version, then runs main.fw in test mode as a desktop app while also serving it.\n"
+        "SOURCE is a .fw/.fly file (the .fw may be left off), a directory with a source.fw, a\n"
+        "URL (https, http, ftp, ftps, sftp, ssh, scp, file), or - for standard input. Without a\n"
+        "mode, SOURCE is compiled and run. Short flags combine: `flywheel main.fw -dvust`\n"
+        "updates Flywheel, prints its version, then runs main.fw in test mode as a desktop app\n"
+        "while also serving it.\n"
         "\n"
         "Modes:\n"
         "  -r, --run            compile and run (the default)\n"
         "  -b, --build          write an executable (-o FILE)\n"
+        "      --web            build for the browser: FILE.html, .js, .wasm, and .data (the\n"
+        "                       program's directory, at /app); needs Emscripten\n"
         "  -c, --check          type-check without running (--emit-ir FILE)\n"
         "  -d, --desktop        show the returned page in a window\n"
         "  -s, --serve          serve the returned page over HTTP (--port N, --host H);\n"
@@ -1021,6 +1216,10 @@ int main(int argc, char **argv) {
                     options.coverage = true;
                 else if (name == "--hot" && plain)
                     hotRequested = true;
+                else if (name == "--web" && plain) {
+                    options.web = true;
+                    cli.modes.insert("build");
+                }
                 else if (name == "--source")
                     cli.source = value();
                 else if (name == "--output")
@@ -1253,6 +1452,16 @@ int main(int argc, char **argv) {
 #endif
                 }
                 filename = entry.string();
+            } else if (filename.find("://") == std::string::npos && !fs::exists(filename, ec)) {
+                // `flywheel app` runs app.fw when there is no file named `app`.
+                auto withExtension = filename + ".fw";
+                if (fs::path(filename).extension() != ".fw" &&
+                    fs::is_regular_file(withExtension, ec))
+                    filename = withExtension;
+                else {
+                    std::cerr << "flywheel: file '" << filename << "' does not exist\n";
+                    return 2;
+                }
             }
         }
         if (command == "export" && output.empty() && next < positionals.size())

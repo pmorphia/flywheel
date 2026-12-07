@@ -1509,6 +1509,10 @@ struct HttpResult {
 HttpResult httpOnce(const std::string &method, const Url &url, const std::string &body,
                     const std::vector<std::pair<std::string, std::string>> &headers,
                     double timeout) {
+#ifdef __EMSCRIPTEN__
+    // A page has no sockets (Emscripten would try a WebSocket to the HTTP port).
+    fail("HTTP requests are unavailable in a --web program", "HttpError");
+#endif
     ClientConnection connection;
     AddressList list;
     resolveAddresses(list, url.host, url.port, false);

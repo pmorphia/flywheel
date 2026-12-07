@@ -265,6 +265,29 @@ struct Signature {
     llvm::Function *function = nullptr;
     bool building = false, done = false;
 };
+// The WebAssembly backend, for `flywheel --web`. Registered once, on first use.
+#ifdef FW_HAS_WEBASSEMBLY
+extern "C" void LLVMInitializeWebAssemblyTargetInfo();
+extern "C" void LLVMInitializeWebAssemblyTarget();
+extern "C" void LLVMInitializeWebAssemblyTargetMC();
+extern "C" void LLVMInitializeWebAssemblyAsmPrinter();
+#endif
+void initializeWebAssembly() {
+#ifdef FW_HAS_WEBASSEMBLY
+    static bool done = [] {
+        LLVMInitializeWebAssemblyTargetInfo();
+        LLVMInitializeWebAssemblyTarget();
+        LLVMInitializeWebAssemblyTargetMC();
+        LLVMInitializeWebAssemblyAsmPrinter();
+        return true;
+    }();
+    (void)done;
+#else
+    throw std::runtime_error("this Flywheel was built with an LLVM without the WebAssembly target; "
+                             "--web is unavailable");
+#endif
+}
+
 class Compiler {
     Program &p;
     llvm::LLVMContext ctx;
@@ -3472,11 +3495,15 @@ end
     }
 
   public:
-    Compiler(Program &program, const std::string &file) : p(program), module(file, ctx), b(ctx) {
+    Compiler(Program &program, const std::string &file, bool web = false)
+        : p(program), module(file, ctx), b(ctx) {
         mainFileName = file;
         llvm::InitializeNativeTarget();
         llvm::InitializeNativeTargetAsmPrinter();
-        auto triple = llvm::sys::getDefaultTargetTriple();
+        // --web: a wasm32 object that emcc links with the web runtime.
+        if (web)
+            initializeWebAssembly();
+        auto triple = web ? std::string("wasm32-unknown-emscripten") : llvm::sys::getDefaultTargetTriple();
         std::string message;
         auto target = llvm::TargetRegistry::lookupTarget(llvm::Triple(triple), message);
 
@@ -3484,8 +3511,7 @@ end
             throw std::runtime_error(message);
         llvm::TargetOptions options;
         machine.reset(target->createTargetMachine(llvm::Triple(triple), "generic", "", options,
-
-                                                  llvm::Reloc::PIC_));
+                                                  web ? llvm::Reloc::Static : llvm::Reloc::PIC_));
         module.setTargetTriple(llvm::Triple(triple));
 
         module.setDataLayout(machine->createDataLayout());
@@ -10092,7 +10118,7 @@ Ty Compiler::lambdaBody(Function &f, const std::vector<Ty> &params, Ty result, b
 }
 } // namespace
 void compile(Program &p, const std::string &filename, const Options &options) {
-    Compiler c(p, filename);
+    Compiler c(p, filename, options.web);
     c.run(options);
 }
 } // namespace fw

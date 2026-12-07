@@ -270,6 +270,19 @@ Object *fw_thread_spawn(Frame *frame, Object *closure, TaskRunner runner) {
         state->result = new Object(Object::Box);
         state->result->slots().resize(1);
         auto object = resourceObject(frame, "thread.task", std::move(task));
+#ifdef __EMSCRIPTEN__
+        // flywheel --web has one thread: the task runs to completion now, and join returns its
+        // result or re-raises its error, as with a thread that finished at once.
+        runner(state->closure, state->result);
+        if (pendingError.value) {
+            state->errorType = pendingError.type;
+            state->error = pendingError.value;
+            retain(state->error);
+            pendingError.clear();
+        }
+        state->done = true;
+        return object;
+#endif
         ++activeThreads;
         raceRelease(state->raceStart);
         try {
@@ -389,6 +402,13 @@ void fw_channel_send(Object *channelObject, Object *box) {
     nativeBoundary([&] {
         auto &channel = resourceOf<ChannelResource>(channelObject, "thread.channel");
         std::unique_lock<std::mutex> lock(channel.mutex);
+#ifdef __EMSCRIPTEN__
+        // One thread: nothing could ever make room, so waiting would hang the page.
+        if (!channel.closed && channel.capacity && channel.items.size() >= channel.capacity)
+            fail("send on a full channel would wait forever: a --web program has no other "
+                 "threads to receive",
+                 "RuntimeError");
+#endif
         channel.changed.wait(lock, [&] {
             return channel.closed || !channel.capacity || channel.items.size() < channel.capacity;
         });
@@ -405,6 +425,12 @@ Object *fw_channel_receive(Frame *frame, Object *channelObject, int64_t wait) {
     return nativeBoundary([&]() -> Object * {
         auto &channel = resourceOf<ChannelResource>(channelObject, "thread.channel");
         std::unique_lock<std::mutex> lock(channel.mutex);
+#ifdef __EMSCRIPTEN__
+        if (wait && !channel.closed && channel.items.empty())
+            fail("receive on an empty channel would wait forever: a --web program has no other "
+                 "threads to send",
+                 "RuntimeError");
+#endif
         if (wait)
             channel.changed.wait(lock, [&] { return channel.closed || !channel.items.empty(); });
         if (channel.items.empty())

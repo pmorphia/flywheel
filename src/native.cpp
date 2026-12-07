@@ -1205,21 +1205,39 @@ void scanDirectives(const std::string &text, ForeignModule &m) {
             throw std::runtime_error("unknown directive `flywheel: " + verb + "` in " + m.source +
                                      " (expected link, pkg, cflags, or ldflags)");
         if (platform != "" && platform != "linux" && platform != "windows" &&
-            platform != "macos" && platform != "unix")
+            platform != "macos" && platform != "unix" && platform != "web")
             throw std::runtime_error("unknown platform `flywheel(" + platform + ")` in " +
-                                     m.source + " (expected linux, windows, macos, or unix)");
-        if (!directivePlatform(platform))
-            continue;
+                                     m.source + " (expected linux, windows, macos, unix, or web)");
+        // Directives without a platform serve --web builds too; `flywheel(web):` only those.
+        bool web = platform.empty() || platform == "web";
+        bool host = platform != "web" && directivePlatform(platform);
         if (verb == "pkg") {
             // The rest of the line is one pkg-config module, with an optional version test.
             std::string rest;
             std::getline(words, rest);
             auto first = rest.find_first_not_of(" \t");
             auto last = rest.find_last_not_of(" \t\r");
-            if (first != std::string::npos)
-                m.packages.push_back(rest.substr(first, last - first + 1));
+            if (first != std::string::npos) {
+                auto package = rest.substr(first, last - first + 1);
+                if (host)
+                    m.packages.push_back(package);
+                if (web)
+                    m.webPackages.push_back(package);
+            }
             continue;
         }
+        if (web) {
+            std::istringstream again(words.str());
+            std::string skip;
+            again >> skip; // the verb
+            while (again >> word)
+                if (verb == "link")
+                    m.webLinkFlags.push_back("-l" + word);
+                else
+                    (verb == "cflags" ? m.webCompileFlags : m.webLinkFlags).push_back(word);
+        }
+        if (!host)
+            continue;
         while (words >> word) {
             if (verb == "link")
 #ifdef _MSC_VER
@@ -1267,6 +1285,28 @@ void packageFlags(const ForeignModule &m, std::vector<std::string> &compile,
         }
     }
 }
+// --web: `flywheel: pkg` packages become Emscripten ports, which emcc fetches and builds itself.
+void webPackageFlags(const ForeignModule &m, std::vector<std::string> &flags) {
+    static const std::map<std::string, std::string> ports = {
+        {"sdl3", "-sUSE_SDL=3"},          {"sdl2", "-sUSE_SDL=2"},
+        {"freetype2", "-sUSE_FREETYPE=1"}, {"zlib", "-sUSE_ZLIB=1"},
+        {"libpng", "-sUSE_LIBPNG=1"},      {"harfbuzz", "-sUSE_HARFBUZZ=1"},
+        {"ogg", "-sUSE_OGG=1"},            {"vorbis", "-sUSE_VORBIS=1"},
+        {"libjpeg", "-sUSE_LIBJPEG=1"},    {"bzip2", "-sUSE_BZIP2=1"},
+        {"glfw3", "-sUSE_GLFW=3"},         {"gl", ""}, {"glesv2", ""}, {"egl", ""}};
+    for (auto &package : m.webPackages) {
+        auto name = package.substr(0, package.find_first_of(" \t<>="));
+        auto port = ports.find(name);
+        if (port == ports.end())
+            throw std::runtime_error(m.source + " needs the `" + name +
+                                     "` package, which has no Emscripten port that --web knows; "
+                                     "give its flags for the web with `// flywheel(web): cflags ...` "
+                                     "and `// flywheel(web): ldflags ...`");
+        if (!port->second.empty() &&
+            std::find(flags.begin(), flags.end(), port->second) == flags.end())
+            flags.push_back(port->second);
+    }
+}
 int runTool(const std::string &program, const std::vector<std::string> &args, std::string &output) {
     llvm::SmallString<128> log;
     if (llvm::sys::fs::createTemporaryFile("flywheel-native", "log", log))
@@ -1307,6 +1347,27 @@ bool reservedName(const std::string &name) {
     return reserved.count(name) > 0;
 }
 } // namespace
+std::string emscriptenTool(const std::string &name) {
+    std::vector<std::string> places;
+#ifdef FW_EMCC
+    if (*FW_EMCC)
+        places.push_back(fs::path(FW_EMCC).parent_path().string());
+#endif
+    if (auto emsdk = std::getenv("EMSDK"))
+        places.push_back((fs::path(emsdk) / "upstream" / "emscripten").string());
+    places.push_back("/usr/lib/emscripten");
+    places.push_back("/usr/share/emscripten");
+    places.push_back("/opt/homebrew/bin");
+    places.push_back("/usr/local/bin");
+    if (auto found = llvm::sys::findProgramByName(name))
+        return *found;
+    for (auto &place : places)
+        if (fs::exists(fs::path(place) / name))
+            return (fs::path(place) / name).string();
+    throw std::runtime_error("--web needs Emscripten (`" + name +
+                             "` was not found on PATH); install it (emsdk, or your system's "
+                             "emscripten package) and try again");
+}
 ForeignModule scanForeign(const std::string &language, const std::string &path) {
     ForeignModule m;
     m.language = language;
@@ -1347,10 +1408,53 @@ ForeignModule scanForeign(const std::string &language, const std::string &path) 
     m.key = contentHash("2|" + text + m.shim).substr(0, 16); // "2": shared libraries use -Bsymbolic
     return m;
 }
-ForeignBuild buildForeign(const std::vector<ForeignModule> &modules, bool shared) {
+// --web: C and C++ modules compiled to wasm objects with emcc; their ports and web flags go to the
+// program's link.
+ForeignBuild buildForeignWeb(const std::vector<ForeignModule> &modules) {
+    ForeignBuild build;
+    auto root = fs::path(cacheDirectory("native"));
+    for (auto &m : modules) {
+        if (m.language != "c" && m.language != "cxx")
+            throw std::runtime_error(m.source + ": --web supports native imports written in C and "
+                                                "C++ only, not " + m.language);
+        bool cxx = m.language == "cxx";
+        std::vector<std::string> ports;
+        webPackageFlags(m, ports);
+        auto directory = root / ("web-" + m.language + "-" + m.key);
+        fs::create_directories(directory);
+        auto output = directory / "shim.o";
+        build.inputs.push_back(output.string());
+        for (auto &flag : ports)
+            if (std::find(build.flags.begin(), build.flags.end(), flag) == build.flags.end())
+                build.flags.push_back(flag);
+        for (auto &flag : m.webLinkFlags)
+            if (flag.rfind("-l", 0) != 0 ||
+                std::find(build.flags.begin(), build.flags.end(), flag) == build.flags.end())
+                build.flags.push_back(flag);
+        if (fs::exists(output))
+            continue;
+        auto shim = directory / (cxx ? "shim.cpp" : "shim.c");
+        std::ofstream(shim, std::ios::binary) << m.shim;
+        auto partial = output.string() + ".partial";
+        std::vector<std::string> args = {"-O2", "-fexceptions", "-DFLYWHEEL_WEB=1",
+                                         "-Dmain=fw_foreign_main_" + m.key,
+                                         "-I" + fs::path(m.source).parent_path().string()};
+        if (!cxx)
+            args.insert(args.begin(), {"-x", "c"});
+        args.insert(args.end(), ports.begin(), ports.end());
+        args.insert(args.end(), m.webCompileFlags.begin(), m.webCompileFlags.end());
+        args.insert(args.end(), {shim.string(), "-c", "-o", partial});
+        compileTool(emscriptenTool(cxx ? "em++" : "emcc"), args, cxx ? "C++" : "C", m.source);
+        fs::rename(partial, output);
+    }
+    return build;
+}
+ForeignBuild buildForeign(const std::vector<ForeignModule> &modules, bool shared, bool web) {
     ForeignBuild build;
     if (modules.empty())
         return build;
+    if (web)
+        return buildForeignWeb(modules);
     auto root = fs::path(cacheDirectory("native"));
 #ifdef _WIN32
     std::string sharedSuffix = ".dll", staticSuffix = ".lib", objectSuffix = ".obj";

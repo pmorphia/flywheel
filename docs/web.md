@@ -1,0 +1,81 @@
+# The web
+
+`flywheel --web` builds a program for the browser. It compiles to WebAssembly (wasm32) and links with [Emscripten](https://emscripten.org) against a web build of the runtime:
+
+```sh
+flywheel --web game.fw                 # game.html, game.js, game.wasm, game.data
+flywheel --web game.fw -o site/play.html
+flywheel --web tool.fw -o tool.js      # no page: tool.js and tool.wasm, for node or your own page
+```
+
+The files are static. Serve their directory over HTTP (`python3 -m http.server`, or any web server) and open the `.html`. Browsers don't load WebAssembly from `file://` pages. A `.js` output also runs under node (`node tool.js`).
+
+`--web` needs Emscripten at build time, and only then. Flywheel looks for `emcc` next to the copy it was built with, then on `PATH`, then in `$EMSDK` and the usual install directories. The web runtime is built with the compiler when Emscripten is installed (CMake option `FLYWHEEL_WEB`, on by default when `emcmake` is found) and installed as `lib/web/libflywheel_runtime.a`. `-O3` and `-g` carry over to the link.
+
+## The page
+
+The `.html` page holds a canvas and a console. The program's output (`print`, errors and tracebacks) appears in the console and in the browser's developer console. When the program opens a window (Aperture, or SDL directly), the canvas takes the window's size and the console shrinks to a strip along the bottom.
+
+Query parameters in capitals become environment variables, and `arg` parameters become program arguments:
+
+```
+game.html?APERTURE_FRAMES=300&arg=--level&arg=3
+```
+
+## Files
+
+Everything under the program's directory is copied into the build (`.data`) and appears at `/app`, which is the working directory. Relative paths such as `ap.load_texture("bricks.png")`, `fs.read("levels/1.toml")` and `__dir__` work as they do natively. Directories named `.git`, `node_modules` or `build*` are left out, and so are earlier web builds: `.wasm` and `.data` files, and the `.js` and `.html` beside them. Files the program writes live in memory until the page closes.
+
+Keep a web game in its own directory, so the build carries only what it needs. Flywheel warns when the directory holds more than 256 MB.
+
+## What runs differently
+
+A page has one thread, and nothing may block it. Flywheel uses Asyncify to turn blocking calls into waits that give control back to the browser, so ordinary top-to-bottom code needs no changes:
+
+| | On the web |
+|---|---|
+| `while ap.frame() do ... end` | Each frame waits for the browser's next animation frame |
+| `time.sleep(s)` | Waits without blocking the page |
+| `spawn f()`, `thread.spawn` | Runs `f` to completion at once. The task's `join` returns its result or re-raises its error |
+| `thread.channel` | Sending to a full bounded channel, or `receive` on an empty open one, raises `RuntimeError`, because no other thread could ever make progress. `try_receive` and unbounded channels work |
+| `os.run`, `os.process`, pipelines, `os.start` | Raise `ProcessError` (no processes) |
+| `web.get`, `web.post`, `web.fetch` | Raise `HttpError` (the client needs sockets; a `fetch`-based client is future work) |
+| `net` sockets and listeners | Raise `NetworkError` |
+| `web.serve`, `--desktop` windows | Unavailable |
+| `input()` | Asks with the browser's prompt dialog; Cancel ends the input. Under node it reads standard input |
+| `fs` | Works on the in-memory file system described above |
+
+Everything else is the same program: numbers, strings, collections, classes, errors and tracebacks, JSON, regular expressions, compression, SQLite (in memory or on `/app`), and the library modules.
+
+## Native imports
+
+`import c` and `import cxx` modules are compiled with `emcc` for `--web`. Rust and Zig modules aren't supported there yet. Their `flywheel:` comments apply as follows:
+
+- A comment without a platform applies to `--web` builds too.
+- `// flywheel(web): ...` applies only to `--web` builds.
+- `// flywheel(linux): ...` and the other platforms don't apply to `--web` builds.
+
+`flywheel: pkg` names become Emscripten ports where one exists: `sdl3`, `sdl2`, `freetype2`, `zlib`, `libpng`, `libjpeg`, `harfbuzz`, `ogg`, `vorbis`, `bzip2` and `glfw3`. Emscripten downloads and builds a port the first time a program uses it. For any other package, give its flags with `// flywheel(web): cflags ...` and `// flywheel(web): ldflags ...`. C code can test `__EMSCRIPTEN__` or `FLYWHEEL_WEB`.
+
+OpenGL becomes WebGL 2 (OpenGL ES 3.0). A native module that blocks in a loop of its own should wait for the next frame with `emscripten_sleep` or an `EM_ASYNC_JS` function, as Aperture does.
+
+## Aperture
+
+Aperture games build for the web unchanged:
+
+```sh
+cd mygame && flywheel --web main.fw
+python3 -m http.server   # then open http://localhost:8000/main.html
+```
+
+Aperture draws with WebGL 2 there, and its shaders are rewritten from GLSL 330 to GLSL ES 3.00 as they compile. Some features depend on browser extensions:
+
+- Float render targets (HDR, captured passes) need `EXT_color_buffer_float`, which desktop browsers have.
+- Wireframe drawing needs `WEBGL_polygon_mode`, which recent Chrome has; elsewhere wireframes draw solid.
+- Per-target blending and write masks in passes need `OES_draw_buffers_indexed`.
+
+Shadow maps clamp at their edge instead of using a border color, which looks the same because Aperture treats points outside the map as lit. Browsers start audio only after the player clicks or presses a key on the page.
+
+## Speed and size
+
+The runtime's internal C++ exceptions use Emscripten's JavaScript-based exceptions, the kind Asyncify supports. Asyncify adds code to functions that can reach a wait. Expect a `.wasm` of 2–4 MB for a game, and somewhat slower CPU-heavy code than native. Drawing runs at the GPU's speed.

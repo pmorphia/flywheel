@@ -327,7 +327,10 @@ const std::filesystem::path &executablePath() {
     static const std::filesystem::path path = [] {
         std::error_code ec;
         std::filesystem::path found;
-#if defined(_WIN32)
+#if defined(__EMSCRIPTEN__)
+        // flywheel --web preloads the program's directory at /app (the "executable" is /app/main).
+        found = "/app/main";
+#elif defined(_WIN32)
         std::wstring buffer(MAX_PATH, L'\0');
         for (;;) {
             auto n = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
@@ -550,6 +553,9 @@ void makePipe(FdOwner &read, FdOwner &write) {
 }
 // Runs every stage at once with stdout of each stage connected to stdin of the next.
 ProcessOutcome runRequest(const ProcessRequest &request) {
+#ifdef __EMSCRIPTEN__
+    fail("processes are unavailable in a --web program (a page cannot start one)", "ProcessError");
+#endif
     ProcessOutcome outcome;
     auto environment = childEnvironment(request);
     std::vector<char *> envp;
@@ -816,6 +822,11 @@ struct AddressList {
 void resolveAddresses(AddressList &list, const std::string &host, int64_t port, bool passive,
                       int socketType = SOCK_STREAM, int family = AF_UNSPEC) {
     networkReady();
+#ifdef __EMSCRIPTEN__
+    // Emscripten would emulate the socket over a WebSocket (and under node, needs the `ws`
+    // package); a page has no TCP or UDP sockets, so say so.
+    fail("network sockets are unavailable in a --web program", "NetworkError");
+#endif
     if (port < 0 || port > 65535)
         fail("port must be in 0..65535", "NetworkError");
     addrinfo hints{};
@@ -1472,6 +1483,9 @@ int64_t startRequest(const ProcessRequest &request, const std::string &log) {
     }
     FdOwner errorRead, errorWrite;
     makePipe(errorRead, errorWrite);
+#ifdef __EMSCRIPTEN__
+    fail("processes are unavailable in a --web program (a page cannot start one)", "ProcessError");
+#endif
     flushProcessOutput();
     pid_t child = fork();
     if (child < 0)

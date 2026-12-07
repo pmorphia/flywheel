@@ -167,6 +167,8 @@ struct ForeignModule {
     // From `// flywheel: link|pkg|cflags|ldflags ...` comments in a C or C++ source: extra
     // compiler flags, linker flags, and pkg-config packages (resolved when the module is built).
     std::vector<std::string> compileFlags, linkFlags, packages;
+    // The same for --web builds: directives with no platform or `flywheel(web):`.
+    std::vector<std::string> webCompileFlags, webLinkFlags, webPackages;
 };
 // Reads the functions of a foreign source file (language: c, cxx, rust, zig) and generates its shim.
 ForeignModule scanForeign(const std::string &language, const std::string &path);
@@ -175,7 +177,10 @@ ForeignModule scanForeign(const std::string &language, const std::string &path);
 struct ForeignBuild {
     std::vector<std::string> inputs, flags;
 };
-ForeignBuild buildForeign(const std::vector<ForeignModule> &modules, bool shared);
+ForeignBuild buildForeign(const std::vector<ForeignModule> &modules, bool shared, bool web = false);
+// An Emscripten tool (emcc, em++) for --web: next to the emcc Flywheel was built with, on PATH, or
+// in the usual install locations. Throws when Emscripten is not installed.
+std::string emscriptenTool(const std::string &name);
 // Sources named by URL (https://, http://, ftp://, ftps://, sftp://, scp://, ssh://, file://).
 bool isUrl(const std::string &text);
 // Downloads a URL's contents (file:// reads the local file); throws std::runtime_error.
@@ -356,6 +361,8 @@ struct Options {
     // Set for --build: __file__ and __dir__ are found at run time from the executable's location
     // instead of naming the source tree it was built from.
     bool relocatable = false;
+    // --web: compile for wasm32 (Emscripten) instead of the host.
+    bool web = false;
     // Receives warnings (such as a `catch "Name"` that nothing throws) when set; otherwise
     // they are printed to stderr as file:line:column: warning: message.
     std::vector<Error> *warnings = nullptr;

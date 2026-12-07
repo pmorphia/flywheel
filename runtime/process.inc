@@ -90,6 +90,9 @@ int64_t runProcess(const std::vector<std::string> &arguments, bool = false) {
     for (auto &arg : arguments)
         argv.push_back(const_cast<char *>(arg.c_str()));
     argv.push_back(nullptr);
+#ifdef __EMSCRIPTEN__
+    fail("processes are unavailable in a --web program (a page cannot start one)", "ProcessError");
+#endif
     pid_t child;
     int error = posix_spawnp(&child, argv[0], nullptr, nullptr, argv.data(), environ);
     if (error)
