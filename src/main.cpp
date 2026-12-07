@@ -1120,7 +1120,7 @@ int main(int argc, char **argv) {
         "Modes:\n"
         "  -r, --run            compile and run (the default)\n"
         "  -b, --build          write an executable (-o FILE)\n"
-        "      --web            build for the browser: FILE.html, .js, .wasm, and .data (the\n"
+        "  -w, --web            build for the browser: FILE.html, .js, .wasm, and .data (the\n"
         "                       program's directory, at /app); needs Emscripten\n"
         "  -c, --check          type-check without running (--emit-ir FILE)\n"
         "  -d, --desktop        show the returned page in a window\n"
@@ -1252,7 +1252,10 @@ int main(int argc, char **argv) {
                     cli.version = true;
                 else if (c == 'h')
                     cli.help = true;
-                else if (c == 'g')
+                else if (c == 'w') {
+                    options.web = true;
+                    cli.modes.insert("build");
+                } else if (c == 'g')
                     options.debug = true;
                 else if (c == 'E')
                     cli.lastError = true;
