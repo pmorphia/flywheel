@@ -327,9 +327,10 @@ const char *webShell = R"html(<!DOCTYPE html>
   html, body { margin: 0; height: 100%; background: #111; color: #ddd; overflow: hidden;
                font: 13px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
   body { display: flex; align-items: center; justify-content: center; }
-  /* SDL sizes the canvas to the window the program opens; CSS must not size it. Until the
-     program draws, it is invisible but keeps its size (display: none would read as 0x0). */
-  #canvas { display: block; outline: none; max-width: 100vw; max-height: 100vh; }
+  /* The canvas fills the page: sized by CSS, SDL makes the window that size and follows the
+     browser window, and Aperture scales a fixed-size game to fit. Until the program draws, it
+     is invisible but keeps its size (display: none would read as 0x0). */
+  #canvas { display: block; outline: none; width: 100vw; height: 100vh; }
   #canvas:not(.used) { visibility: hidden; position: absolute; }
   #output { position: fixed; inset: auto 0 0 0; max-height: 40vh; overflow: auto; margin: 0;
             padding: 8px 12px; white-space: pre-wrap; background: rgba(0, 0, 0, .75); }

@@ -14,7 +14,7 @@ The files are static. Serve their directory over HTTP (`python3 -m http.server`,
 
 ## The page
 
-The `.html` page holds a canvas and a console. The program's output (`print`, errors and tracebacks) appears in the console and in the browser's developer console. When the program opens a window (Aperture, or SDL directly), the canvas takes the window's size and the console shrinks to a strip along the bottom.
+The `.html` page holds a canvas and a console. The program's output (`print`, errors and tracebacks) appears in the console and in the browser's developer console. When the program opens a window (Aperture, or SDL directly), the canvas fills the browser window, at the screen's pixel density, and the console shrinks to a strip along the bottom. SDL reports the browser window's size as the window's; open the window resizable to follow it as the page resizes.
 
 Query parameters in capitals become environment variables, and `arg` parameters become program arguments:
 
@@ -73,6 +73,8 @@ Aperture draws with WebGL 2 there, and its shaders are rewritten from GLSL 330 t
 - Float render targets (HDR, captured passes) need `EXT_color_buffer_float`, which desktop browsers have.
 - Wireframe drawing needs `WEBGL_polygon_mode`, which recent Chrome has; elsewhere wireframes draw solid.
 - Per-target blending and write masks in passes need `OES_draw_buffers_indexed`.
+
+The game fills the page. A game that opens its window `RESIZABLE` gets the browser window's size and sees it change as the page resizes, as with a resized desktop window. A game opened at a fixed size keeps that size as its coordinate space, scaled to fit with bars where the shapes differ, as `virtual_size` does: `width()`, `window_size()` and the mouse stay in the size it asked for. `virtual_size(0, 0)` returns to that size, and `set_size` changes it rather than the canvas.
 
 Shadow maps clamp at their edge instead of using a border color, which looks the same because Aperture treats points outside the map as lit. Browsers start audio only after the player clicks or presses a key on the page.
 
