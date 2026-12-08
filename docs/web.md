@@ -22,6 +22,12 @@ Query parameters in capitals become environment variables, and `arg` parameters 
 game.html?APERTURE_FRAMES=300&arg=--level&arg=3
 ```
 
+## Logging
+
+`--web` logs each step of the build to standard error, prefixed `flywheel: web:` with the milliseconds since it started: where it found the web runtime and Emscripten, the native imports and the objects and flags they produced, the wasm object it compiled, every file it preloads into `/app` and every one it skips, the full `emcc` command line, how long the link took, and the size of each output file.
+
+The page logs to the browser's developer console, prefixed `[flywheel N ms]`: the browser, window size and pixel density, whether WebGL 2 is available (with its renderer and extensions), each file it fetches, download progress and run dependencies, `preRun`, the working directory, environment variables from the query, the files in `/app`, when `main` starts and how the program ends (exit status or abort), each `getContext` call on the canvas, every change to the canvas's size and drawing buffer, window resizes, focus and visibility changes, the first key press or click (from which browsers allow audio), lost WebGL contexts, uncaught errors and rejected promises, and every five seconds while the program runs, the frame rate and memory size. A `.js` build run under node logs the same way to standard error.
+
 ## Files
 
 Everything under the program's directory is copied into the build (`.data`) and appears at `/app`, which is the working directory. Relative paths such as `ap.load_texture("bricks.png")`, `fs.read("levels/1.toml")` and `__dir__` work as they do natively. Directories named `.git`, `node_modules` or `build*` are left out, and so are earlier web builds: `.wasm` and `.data` files, and the `.js` and `.html` beside them. Files the program writes live in memory until the page closes.

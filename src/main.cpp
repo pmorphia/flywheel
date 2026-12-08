@@ -303,13 +303,46 @@ std::optional<int> runInProcess(const std::string &object, std::vector<std::stri
     return 128 + signal;
 }
 #endif
+// --web logs each step of the build to stderr, prefixed `flywheel: web:`, with the time since
+// the build started.
+auto webStart = std::chrono::steady_clock::now();
+std::ostream &webLog() {
+    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() -
+                                                                    webStart)
+                  .count();
+    return std::cerr << "flywheel: web: [" << ms << " ms] ";
+}
+std::string webBytes(std::uintmax_t bytes) {
+    std::ostringstream out;
+    if (bytes >= 1024 * 1024)
+        out << (bytes * 10 / (1024 * 1024)) / 10.0 << " MB";
+    else if (bytes >= 1024)
+        out << (bytes * 10 / 1024) / 10.0 << " KB";
+    else
+        out << bytes << " B";
+    return out.str();
+}
+std::string webQuote(const std::string &arg) {
+    if (!arg.empty() && arg.find_first_of(" \t'\"$\\") == std::string::npos)
+        return arg;
+    std::string quoted = "'";
+    for (char c : arg)
+        quoted += c == '\'' ? std::string("'\\''") : std::string(1, c);
+    return quoted + "'";
+}
 // The installed web runtime (lib/web) or the build tree's.
 fs::path webRuntimePath(const char *executable) {
     auto found = llvm::sys::findProgramByName(executable);
     auto binary = fs::absolute(found ? fs::path(*found) : fs::path(executable));
     auto installed = binary.parent_path() / ".." / "lib" / "web" / "libflywheel_runtime.a";
+    webLog() << "looking for the web runtime: " << installed.lexically_normal().string()
+             << (fs::exists(installed) ? " (found)" : " (missing)") << '\n';
     if (fs::exists(installed))
         return installed;
+    webLog() << "looking for the web runtime: "
+             << (*FW_WEB_RUNTIME ? FW_WEB_RUNTIME : "(no build-tree runtime compiled in)")
+             << (*FW_WEB_RUNTIME && fs::exists(FW_WEB_RUNTIME) ? " (found)" : " (missing)")
+             << '\n';
     if (*FW_WEB_RUNTIME && fs::exists(FW_WEB_RUNTIME))
         return FW_WEB_RUNTIME;
     throw std::runtime_error("--web: this Flywheel has no web runtime (it was built without "
@@ -345,6 +378,51 @@ const char *webShell = R"html(<!DOCTYPE html>
 <div id="status">Loading…</div>
 <pre id="output"></pre>
 <script>
+  // Everything the page does is logged to the browser's developer console as [flywheel].
+  var fwStart = performance.now();
+  function fwLog() {
+    var args = Array.prototype.slice.call(arguments);
+    args.unshift('[flywheel ' + (performance.now() - fwStart).toFixed(1) + ' ms]');
+    console.log.apply(console, args);
+  }
+  fwLog('page loaded:', location.href);
+  fwLog('user agent:', navigator.userAgent);
+  fwLog('window', innerWidth + 'x' + innerHeight, 'devicePixelRatio', devicePixelRatio,
+        'screen', screen.width + 'x' + screen.height);
+  fwLog('WebAssembly:', typeof WebAssembly === 'object',
+        'cross-origin isolated:', !!self.crossOriginIsolated,
+        'hardware threads:', navigator.hardwareConcurrency);
+  (function () {
+    try {
+      var probe = document.createElement('canvas').getContext('webgl2');
+      if (!probe) { fwLog('WebGL 2: unavailable'); return; }
+      var info = probe.getExtension('WEBGL_debug_renderer_info');
+      fwLog('WebGL 2: available;', 'renderer:',
+            info ? probe.getParameter(info.UNMASKED_RENDERER_WEBGL) : probe.getParameter(probe.RENDERER),
+            'vendor:', info ? probe.getParameter(info.UNMASKED_VENDOR_WEBGL) : probe.getParameter(probe.VENDOR),
+            'max texture:', probe.getParameter(probe.MAX_TEXTURE_SIZE));
+      fwLog('WebGL 2 extensions:', (probe.getSupportedExtensions() || []).join(' '));
+      var lose = probe.getExtension('WEBGL_lose_context');
+      if (lose) lose.loseContext();
+    } catch (e) { fwLog('WebGL 2 probe failed:', e); }
+  })();
+  window.addEventListener('error', function (e) {
+    fwLog('uncaught error:', e.message, 'at', e.filename + ':' + e.lineno + ':' + e.colno, e.error);
+  });
+  window.addEventListener('unhandledrejection', function (e) { fwLog('unhandled rejection:', e.reason); });
+  window.addEventListener('resize', function () {
+    fwLog('window resized to', innerWidth + 'x' + innerHeight, 'devicePixelRatio', devicePixelRatio);
+  });
+  document.addEventListener('visibilitychange', function () { fwLog('page visibility:', document.visibilityState); });
+  window.addEventListener('focus', function () { fwLog('window focused'); });
+  window.addEventListener('blur', function () { fwLog('window lost focus'); });
+  window.addEventListener('pagehide', function () { fwLog('page hidden (closing or navigating away)'); });
+  ['keydown', 'pointerdown', 'touchstart'].forEach(function (type) {
+    window.addEventListener(type, function first(e) {
+      fwLog('first ' + type + ' (browsers allow audio from here on):', e.key || e.pointerType || '');
+      window.removeEventListener(type, first, true);
+    }, true);
+  });
   var output = document.getElementById('output'), statusLine = document.getElementById('status');
   function show(text, error) {
     var line = document.createElement('span');
@@ -357,22 +435,76 @@ const char *webShell = R"html(<!DOCTYPE html>
     canvas: (function () {
       var canvas = document.getElementById('canvas');
       canvas.addEventListener('webglcontextlost', function (e) {
+        fwLog('WebGL context lost', e.statusMessage || '');
         show('The WebGL context was lost; reload the page.', true);
         e.preventDefault();
       });
+      canvas.addEventListener('webglcontextrestored', function () { fwLog('WebGL context restored'); });
+      canvas.addEventListener('webglcontextcreationerror', function (e) {
+        fwLog('WebGL context creation failed:', e.statusMessage || '(no reason given)');
+      });
+      canvas.addEventListener('focus', function () { fwLog('canvas focused'); });
+      canvas.addEventListener('blur', function () { fwLog('canvas lost focus'); });
+      // The drawing buffer's size (width/height attributes) and the size it is shown at.
+      new MutationObserver(function () {
+        fwLog('canvas drawing buffer is now', canvas.width + 'x' + canvas.height,
+              'shown at', canvas.clientWidth + 'x' + canvas.clientHeight, 'CSS px');
+      }).observe(canvas, { attributes: true, attributeFilter: ['width', 'height', 'style', 'class'] });
+      if (typeof ResizeObserver === 'function')
+        new ResizeObserver(function (entries) {
+          var box = entries[0].contentRect;
+          fwLog('canvas element resized to', Math.round(box.width) + 'x' + Math.round(box.height),
+                'CSS px; drawing buffer', canvas.width + 'x' + canvas.height);
+        }).observe(canvas);
       return canvas;
     })(),
     print: function (text) { console.log(text); show(text); },
     printErr: function (text) { console.error(text); show(text, true); },
-    setStatus: function (text) { statusLine.textContent = text.replace(/\(\d+\/\d+\)/, ''); },
-    onRuntimeInitialized: function () { statusLine.textContent = ''; },
-    onAbort: function (what) { statusLine.textContent = ''; show('Stopped: ' + what, true); }
+    setStatus: function (text) {
+      if (text) fwLog('status:', text);
+      statusLine.textContent = text.replace(/\(\d+\/\d+\)/, '');
+    },
+    monitorRunDependencies: function (left) { fwLog('run dependencies left:', left); },
+    preInit: [function () { fwLog('preInit'); }],
+    onRuntimeInitialized: function () {
+      fwLog('main() starts');
+      statusLine.textContent = '';
+      fwFrames();
+    },
+    onExit: function (status) { fwRunning = false; fwLog('program exited with status', status); },
+    onAbort: function (what) {
+      fwRunning = false; fwLog('aborted:', what);
+      statusLine.textContent = ''; show('Stopped: ' + what, true);
+    }
   };
+  // Frames per second, every five seconds, while the program runs.
+  var fwRunning = true;
+  function fwFrames() {
+    var frames = 0, since = performance.now();
+    function tick(now) {
+      ++frames;
+      if (now - since >= 5000) {
+        var canvas = Module.canvas;
+        fwLog('frames:', (frames * 1000 / (now - since)).toFixed(1), 'per second;',
+              'canvas', canvas.width + 'x' + canvas.height,
+              typeof HEAP8 !== 'undefined' ? 'memory ' + (HEAP8.length >> 20) + ' MB' : '');
+        frames = 0; since = now;
+      }
+      if (fwRunning) requestAnimationFrame(tick);
+    }
+    requestAnimationFrame(tick);
+  }
   // The program draws once it makes a GL context; until then the page is a console.
   var getContext = HTMLCanvasElement.prototype.getContext;
-  HTMLCanvasElement.prototype.getContext = function () {
-    if (this.id === 'canvas') { this.classList.add('used'); document.body.classList.add('graphics'); }
-    return getContext.apply(this, arguments);
+  HTMLCanvasElement.prototype.getContext = function (type, attributes) {
+    var main = this.id === 'canvas';
+    if (main) { this.classList.add('used'); document.body.classList.add('graphics'); }
+    var context = getContext.apply(this, arguments);
+    if (main)
+      fwLog('getContext(' + type + ')', attributes ? JSON.stringify(attributes) : '',
+            context ? 'succeeded' : 'FAILED', 'canvas', this.width + 'x' + this.height,
+            'shown at', this.clientWidth + 'x' + this.clientHeight);
+    return context;
   };
 </script>
 {{{ SCRIPT }}}
@@ -386,14 +518,33 @@ const char *webShell = R"html(<!DOCTYPE html>
 // calls that wait for the next frame or for time to pass yield to the browser through Asyncify.
 int buildWeb(const std::string &filename, fw::Program program, fw::Options options,
              std::string output, const char *argv0) {
+    webStart = std::chrono::steady_clock::now();
+    webLog() << "building " << (filename.empty() ? std::string("<stdin>") : filename)
+             << " for the browser (Flywheel " << FW_VERSION << ", -O" << options.optimization
+             << (options.debug ? ", -g" : "") << ")\n";
     auto runtime = webRuntimePath(argv0);
+    std::error_code sizeError;
+    webLog() << "web runtime: " << runtime.string() << " ("
+             << webBytes(fs::file_size(runtime, sizeError)) << ")\n";
     auto emcc = fw::emscriptenTool("em++");
+    webLog() << "Emscripten: " << emcc << '\n';
+    webLog() << "native imports: " << program.foreign.size() << '\n';
+    for (auto &m : program.foreign)
+        webLog() << "  " << m.language << " module " << m.source << '\n';
     auto foreign = fw::buildForeign(program.foreign, false, true);
+    for (auto &input : foreign.inputs)
+        webLog() << "  native object: " << input << '\n';
+    for (auto &flag : foreign.flags)
+        webLog() << "  native link flag: " << flag << '\n';
     Temp temp;
+    webLog() << "temporary directory: " << temp.path.string() << '\n';
     auto object = temp.path / "program.o";
     options.object = object.string();
     options.relocatable = true;
+    webLog() << "compiling to wasm32 (wasm32-unknown-emscripten): " << object.string() << '\n';
     fw::compile(program, filename, options);
+    webLog() << "compiled: " << object.string() << " ("
+             << webBytes(fs::file_size(object, sizeError)) << ")\n";
     bool pseudo = filename.empty() || filename[0] == '<' || filename[0] == '[' ||
                   filename.find("://") != std::string::npos;
     auto stem = pseudo ? std::string("program") : fs::path(filename).stem().string();
@@ -402,6 +553,8 @@ int buildWeb(const std::string &filename, fw::Program program, fw::Options optio
     if (extension != ".html" && extension != ".js")
         target += ".html";
     fs::create_directories(target.parent_path());
+    webLog() << "output: " << target.string()
+             << (extension == ".js" ? " (script only, no page)" : " (page)") << '\n';
     std::vector<std::string> link = {object.string()};
     link.insert(link.end(), foreign.inputs.begin(), foreign.inputs.end());
     link.insert(link.end(), {runtime.string(), "-o", target.string()});
@@ -417,13 +570,16 @@ int buildWeb(const std::string &filename, fw::Program program, fw::Options optio
     if (!pseudo) {
         auto directory = fs::absolute(filename).parent_path();
         std::uintmax_t bytes = 0;
+        std::size_t files = 0;
         std::error_code ec;
+        webLog() << "collecting files under " << directory.string() << " for /app\n";
         for (auto it = fs::recursive_directory_iterator(directory, ec);
              it != fs::recursive_directory_iterator(); it.increment(ec)) {
             auto name = it->path().filename().string();
             if (it->is_directory() && (name == ".git" || name == "node_modules" ||
                                        name.rfind("build", 0) == 0)) {
                 link.push_back("--exclude-file=" + it->path().string());
+                webLog() << "  skipping directory " << it->path().string() << '\n';
                 it.disable_recursion_pending();
             } else if (it->is_regular_file(ec)) {
                 // Earlier web builds (this one's included) are not part of the program: their
@@ -435,16 +591,25 @@ int buildWeb(const std::string &filename, fw::Program program, fw::Options optio
                              ((ext == ".js" || ext == ".html") &&
                               (fs::exists(wasm, ec) || (path.parent_path() == target.parent_path() &&
                                                         path.stem() == target.stem())));
-                if (built)
+                if (built) {
                     link.push_back("--exclude-file=" + path.string());
-                else
-                    bytes += it->file_size(ec);
+                    webLog() << "  skipping earlier web build file " << path.string() << '\n';
+                } else {
+                    auto size = it->file_size(ec);
+                    bytes += size;
+                    ++files;
+                    webLog() << "  preloading " << path.lexically_relative(directory).string()
+                             << " (" << webBytes(size) << ")\n";
+                }
             }
         }
         if (bytes > 256u * 1024 * 1024)
             std::cerr << "flywheel: warning: --web preloads " << (bytes >> 20) << " MB from "
                       << directory.string() << " (everything under the program's directory)\n";
         link.push_back("--preload-file=" + directory.string() + "@/app");
+        webLog() << "preloading " << files << " files, " << webBytes(bytes) << ", at /app\n";
+    } else {
+        webLog() << "no program directory to preload (the program is not a file)\n";
     }
     auto pre = temp.path / "pre.js";
     // Query parameters named in capitals (page.html?APERTURE_FRAMES=60) are environment
@@ -454,21 +619,55 @@ int buildWeb(const std::string &filename, fw::Program program, fw::Options optio
     auto externPre = temp.path / "extern-pre.js";
     std::ofstream(externPre)
         << "var Module = typeof Module !== 'undefined' ? Module : {};\n"
+           "var fwLog = typeof fwLog === 'function' ? fwLog : function () {\n"
+           "  var args = Array.prototype.slice.call(arguments);\n"
+           "  args.unshift('[flywheel]');\n"
+           "  console.error.apply(console, args);\n"
+           "};\n"
+           "fwLog('script starting', typeof process === 'object' ? '(node ' + process.version + ')' : '(browser)');\n"
            "if (typeof process === 'object' && typeof __dirname === 'string' && !Module.locateFile)\n"
-           "  Module.locateFile = function (path) { return require('path').join(__dirname, path); };\n";
+           "  Module.locateFile = function (path) { return require('path').join(__dirname, path); };\n"
+           "(function (locate) {\n"
+           "  Module.locateFile = function (path, prefix) {\n"
+           "    var found = locate ? locate(path, prefix) : prefix + path;\n"
+           "    fwLog('loading', path, 'from', found);\n"
+           "    return found;\n"
+           "  };\n"
+           "})(Module.locateFile);\n";
     link.push_back("--extern-pre-js=" + externPre.string());
     std::ofstream(pre)
         << "Module.preRun = (Module.preRun || []).concat(function () {\n"
+           "  fwLog('preRun');\n"
            "  try { FS.mkdirTree('/app'); } catch (e) {}\n"
            "  FS.chdir('/app');\n"
+           "  fwLog('working directory', FS.cwd());\n"
            "  if (typeof location === 'object' && location.search) {\n"
            "    new URLSearchParams(location.search).forEach(function (value, name) {\n"
-           "      if (/^[A-Z][A-Z0-9_]*$/.test(name)) ENV[name] = value;\n"
+           "      if (/^[A-Z][A-Z0-9_]*$/.test(name)) { ENV[name] = value; fwLog('environment', name + '=' + value); }\n"
            "    });\n"
            "  }\n"
            "});\n"
+           "(function (initialized) {\n"
+           "  Module.onRuntimeInitialized = function () {\n"
+           "    fwLog('runtime initialized');\n"
+           "    try {\n"
+           "      var count = 0, bytes = 0;\n"
+           "      (function walk(dir) {\n"
+           "        FS.readdir(dir).forEach(function (name) {\n"
+           "          if (name === '.' || name === '..') return;\n"
+           "          var path = dir + '/' + name, stat = FS.stat(path);\n"
+           "          if (FS.isDir(stat.mode)) walk(path); else { ++count; bytes += stat.size; }\n"
+           "        });\n"
+           "      })('/app');\n"
+           "      fwLog('/app holds', count, 'files,', bytes, 'bytes');\n"
+           "    } catch (e) { fwLog('cannot list /app:', e); }\n"
+           "    if (initialized) initialized();\n"
+           "  };\n"
+           "})(Module.onRuntimeInitialized);\n"
+           "Module.postRun = (Module.postRun || []).concat(function () { fwLog('postRun'); });\n"
            "if (typeof location === 'object' && location.search && !Module.arguments)\n"
-           "  Module.arguments = new URLSearchParams(location.search).getAll('arg');\n";
+           "  Module.arguments = new URLSearchParams(location.search).getAll('arg');\n"
+           "fwLog('program arguments', JSON.stringify(Module.arguments || []));\n";
     link.push_back("--pre-js=" + pre.string());
     if (extension != ".js") {
         std::string shell = webShell;
@@ -477,9 +676,26 @@ int buildWeb(const std::string &filename, fw::Program program, fw::Options optio
         auto shellFile = temp.path / "shell.html";
         std::ofstream(shellFile) << shell;
         link.push_back("--shell-file=" + shellFile.string());
+        webLog() << "page shell: " << shellFile.string() << '\n';
     }
-    if (int linked = execute(emcc, link))
+    webLog() << "pre-js: " << pre.string() << ", extern-pre-js: " << externPre.string() << '\n';
+    {
+        auto &line = webLog() << "linking with emcc:";
+        line << ' ' << webQuote(emcc);
+        for (auto &arg : link)
+            line << ' ' << webQuote(arg);
+        line << '\n';
+    }
+    auto linkStart = std::chrono::steady_clock::now();
+    if (int linked = execute(emcc, link)) {
+        webLog() << "emcc failed with status " << linked << '\n';
         return linked;
+    }
+    webLog() << "linked in "
+             << std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - linkStart)
+                    .count()
+             << " ms\n";
     // emcc's minifier writes `<!doctypehtml>`, which some tools do not recognize as HTML.
     if (extension != ".js") {
         std::ifstream in(target, std::ios::binary);
@@ -488,8 +704,16 @@ int buildWeb(const std::string &filename, fw::Program program, fw::Options optio
         if (page.rfind("<!doctypehtml>", 0) == 0) {
             page.replace(0, 14, "<!DOCTYPE html>");
             std::ofstream(target, std::ios::binary) << page;
+            webLog() << "rewrote <!doctypehtml> to <!DOCTYPE html> in " << target.string() << '\n';
         }
     }
+    for (auto ext : {".html", ".js", ".wasm", ".data"}) {
+        auto file = fs::path(target).replace_extension(ext);
+        if (fs::exists(file, sizeError))
+            webLog() << "  " << file.string() << " (" << webBytes(fs::file_size(file, sizeError))
+                     << ")\n";
+    }
+    webLog() << "done\n";
     std::cerr << "flywheel: wrote " << target.string()
               << (extension == ".js" ? "" : " (serve its directory over HTTP to open it)") << '\n';
     return 0;
