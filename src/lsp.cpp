@@ -861,7 +861,7 @@ class Navigator {
                  "<html>\n    <head>\n        <title>${1:Title}</title>\n    </head>\n    <body>\n        $0\n    </body>\n</html>",
                  "html", true},
                 {"__window__", "a desktop window (adds import desktop)",
-                 "var ${1:window} = desktop.window(${2:\"${3:Flywheel}\"})\n${1:window}.load <>\n    $0\n</>\n${1:window}.run",
+                 "var window = desktop.window($1)\nwindow.load <>\n    $0\n</>\nwindow.run",
                  "desktop", false},
                 {"__server__", "a web server (adds import web and html.*)",
                  "function ${1:home} returns element\n    return <h1>${2:Hello}</h1>\nend\nprint web.serve(\"/\", ${1:home}, ${3:8080})\nweb.wait\n$0",
@@ -890,6 +890,7 @@ class Navigator {
                 for (size_t p = 0; (p = body.find('\n', p)) != std::string::npos; p += 1 + indent.size())
                     body.insert(p + 1, indent);
                 auto c = add(out, t.label, "snippet", t.detail, "7");
+                c->from = static_cast<int>(indent.size()) + 1; // the whole `__name` typed so far
                 c->insert = body;
                 c->snippet = true;
                 c->documentation = "```flywheel\n" + std::regex_replace(std::string(t.body), std::regex(R"(\$\{\d+:([^}]*)\}|\$\d)"), "$1") + "\n```";
