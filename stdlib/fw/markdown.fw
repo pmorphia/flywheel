@@ -1,0 +1,520 @@
+# Markdown to HTML.
+#
+#     import markdown
+#     import html
+#     print markdown.render("# Notes\n\nSome *emphasis* and `code`.")
+#     var page = <html.article>{markdown.tree("- one\n- two")}</html.article>
+#
+# Covers what most documents use: ATX (`#`) and underlined headings, paragraphs, line breaks
+# (two trailing spaces or a backslash), emphasis (`*a*`, `_a_`, `**b**`, `__b__`, `~~s~~`),
+# code spans, fenced code blocks (with a `language-` class) and indented code, block quotes,
+# nested bullet and numbered lists (including `- [ ]` task items), links, images, autolinks
+# (`<https://...>`), tables with alignment, horizontal rules, and backslash escapes. Raw HTML
+# is escaped as text, so rendering untrusted Markdown is safe.
+import html
+
+# The HTML for Markdown text.
+function render(string text) returns string
+    var lines = text.replace("\t", "    ").lines()
+    return blocks(lines, 0, lines.length)
+end
+
+# The rendered HTML as markup nodes, to place inside other markup.
+function tree(string text) returns fragment
+    return html.parse(render(text))
+end
+
+# `text` with &, <, >, and " escaped.
+function escape(string text) returns string
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+end
+
+private function indentation(string line) returns int
+    int n = 0
+    for c in line.chars() do
+        if c != ' ' do
+            break
+        end
+        n += 1
+    end
+    return n
+end
+
+private function blank(string line) returns bool
+    return line.trim() == ""
+end
+
+private function heading_level(string line) returns int
+    var t = line.trim_start()
+    int n = 0
+    while n < t.length and n < 7 and t[n] == '#' do
+        n += 1
+    end
+    if n >= 1 and n <= 6 and (t.length == n or t[n] == ' ') do
+        return n
+    end
+    return 0
+end
+
+private function is_rule(string line) returns bool
+    var t = line.replace(" ", "")
+    if t.length < 3 do
+        return false
+    end
+    for mark in ["-", "*", "_"] do
+        if t == mark.repeat(t.length) do
+            return true
+        end
+    end
+    return false
+end
+
+private function is_fence(string line) returns bool
+    var t = line.trim_start()
+    return t.starts_with("```") or t.starts_with("~~~")
+end
+
+# The marker of a list item ("-", "*", "+", or "1." style) and the text after it, or null.
+private function list_marker(string line) returns string[]?
+    var t = line.trim_start()
+    if t.length >= 2 and (t[0] == '-' or t[0] == '*' or t[0] == '+') and t[1] == ' ' do
+        return [string(t[0]), t.slice(2)]
+    end
+    int n = 0
+    while n < t.length and t[n] >= '0' and t[n] <= '9' do
+        n += 1
+    end
+    if n > 0 and n < 10 and n + 1 < t.length and (t[n] == '.' or t[n] == ')') and t[n + 1] == ' ' do
+        return [t.slice(0, n + 1), t.slice(n + 2)]
+    end
+    return null
+end
+
+private function is_table_divider(string line) returns bool
+    var t = line.trim()
+    for c in t.chars() do
+        if c != '|' and c != '-' and c != ':' and c != ' ' do
+            return false
+        end
+    end
+    return t.contains("-")
+end
+
+private function table_cells(string line) returns string[]
+    var t = line.trim()
+    if t.starts_with("|") do
+        t = t.slice(1)
+    end
+    if t.ends_with("|") and not t.ends_with("\\|") do
+        t = t.slice(0, t.length - 1)
+    end
+    string[] cells = []
+    var cell = ""
+    var chars = t.chars()
+    int i = 0
+    while i < chars.length do
+        if chars[i] == '\\' and i + 1 < chars.length and chars[i + 1] == '|' do
+            cell += "|"
+            i += 2
+            continue
+        end
+        if chars[i] == '|' do
+            cells.push(cell.trim())
+            cell = ""
+        else do
+            cell += chars[i]
+        end
+        i += 1
+    end
+    cells.push(cell.trim())
+    return cells
+end
+
+# Block structure of lines[start..<stop].
+private function blocks(string[] lines, int start, int stop) returns string
+    var out = ""
+    int i = start
+    while i < stop do
+        var line = lines[i]
+        if blank(line) do
+            i += 1
+            continue
+        end
+        # Fenced code.
+        if is_fence(line) do
+            var fence = line.trim_start().slice(0, 3)
+            var language = line.trim_start().slice(3).trim()
+            string[] code = []
+            i += 1
+            while i < stop and not lines[i].trim_start().starts_with(fence) do
+                code.push(lines[i])
+                i += 1
+            end
+            i += 1
+            var cls = ""
+            if language != "" do
+                cls = " class=\"language-" + escape(language.split()[0]) + "\""
+            end
+            out += "<pre><code" + cls + ">" + escape("\n".join(code)) + ("\n" if code.length > 0 else "") + "</code></pre>\n"
+            continue
+        end
+        # Indented code.
+        if indentation(line) >= 4 do
+            string[] code = []
+            while i < stop and (indentation(lines[i]) >= 4 or blank(lines[i])) do
+                code.push(lines[i].slice(4) if lines[i].length >= 4 else "")
+                i += 1
+            end
+            while code.length > 0 and code[code.length - 1].trim() == "" do
+                code.pop()
+            end
+            out += "<pre><code>" + escape("\n".join(code)) + "\n</code></pre>\n"
+            continue
+        end
+        var level = heading_level(line)
+        if level > 0 do
+            var content = line.trim().slice(level).trim()
+            while content.ends_with("#") do
+                content = content.slice(0, content.length - 1)
+            end
+            out += "<h" + string(level) + ">" + inline(content.trim()) + "</h" + string(level) + ">\n"
+            i += 1
+            continue
+        end
+        if is_rule(line) do
+            out += "<hr>\n"
+            i += 1
+            continue
+        end
+        # Block quotes.
+        if line.trim_start().starts_with(">") do
+            string[] inner = []
+            while i < stop and not blank(lines[i]) do
+                var t = lines[i].trim_start()
+                if t.starts_with(">") do
+                    t = t.slice(1)
+                    if t.starts_with(" ") do
+                        t = t.slice(1)
+                    end
+                end
+                inner.push(t)
+                i += 1
+            end
+            out += "<blockquote>\n" + blocks(inner, 0, inner.length) + "</blockquote>\n"
+            continue
+        end
+        # Lists.
+        var marker = list_marker(line)
+        if marker != null do
+            var ordered = marker[0].length > 1
+            var base = indentation(line)
+            var items = ""
+            var first = marker[0]
+            while i < stop do
+                var m = list_marker(lines[i])
+                if m == null or indentation(lines[i]) != base or (m[0].length > 1) != ordered do
+                    break
+                end
+                string[] body = [m[1]]
+                i += 1
+                var loose = false
+                while i < stop do
+                    if blank(lines[i]) do
+                        if i + 1 < stop and indentation(lines[i + 1]) > base do
+                            body.push("")
+                            loose = true
+                            i += 1
+                            continue
+                        end
+                        break
+                    end
+                    if indentation(lines[i]) > base do
+                        var cut = base + 2
+                        if ordered do
+                            cut = base + m[0].length + 1
+                        end
+                        body.push(lines[i].slice(cut) if indentation(lines[i]) >= cut else lines[i].trim_start())
+                        i += 1
+                        continue
+                    end
+                    if list_marker(lines[i]) == null and not blank(lines[i]) and heading_level(lines[i]) == 0 do
+                        body[body.length - 1] += "\n" + lines[i].trim()
+                        i += 1
+                        continue
+                    end
+                    break
+                end
+                var head = body[0]
+                var check = ""
+                if head.starts_with("[ ] ") or head.starts_with("[x] ") or head.starts_with("[X] ") do
+                    check = "<input type=\"checkbox\" disabled" + (" checked" if head[1] != ' ' else "") + "> "
+                    body[0] = head.slice(4)
+                end
+                var inner = blocks(body, 0, body.length)
+                if not loose and inner.starts_with("<p>") do
+                    # Tight items hold their text without a paragraph.
+                    var close = inner.find("</p>")
+                    inner = inner.slice(3, close) + inner.slice(close + 4)
+                end
+                items += "<li>" + check + inner.trim() + "</li>\n"
+                while i < stop and blank(lines[i]) and i + 1 < stop and list_marker(lines[i + 1]) != null and indentation(lines[i + 1]) == base do
+                    i += 1
+                end
+            end
+            if ordered do
+                var number = first.slice(0, first.length - 1)
+                var attr_start = ""
+                if number != "1" do
+                    attr_start = " start=\"" + number + "\""
+                end
+                out += "<ol" + attr_start + ">\n" + items + "</ol>\n"
+            else do
+                out += "<ul>\n" + items + "</ul>\n"
+            end
+            continue
+        end
+        # Tables: a header row, a divider, then rows.
+        if line.contains("|") and i + 1 < stop and is_table_divider(lines[i + 1]) do
+            var header = table_cells(line)
+            var divider = table_cells(lines[i + 1])
+            string[] aligns = []
+            for d in divider do
+                var left = d.starts_with(":")
+                var right = d.ends_with(":")
+                aligns.push(" style=\"text-align: center\"" if left and right else (" style=\"text-align: right\"" if right else (" style=\"text-align: left\"" if left else "")))
+            end
+            var table = "<table>\n<thead>\n<tr>"
+            for c in 0..<header.length do
+                table += "<th" + (aligns[c] if c < aligns.length else "") + ">" + inline(header[c]) + "</th>"
+            end
+            table += "</tr>\n</thead>\n<tbody>\n"
+            i += 2
+            while i < stop and lines[i].contains("|") and not blank(lines[i]) do
+                var cells = table_cells(lines[i])
+                table += "<tr>"
+                for c in 0..<header.length do
+                    var cell = cells[c] if c < cells.length else ""
+                    table += "<td" + (aligns[c] if c < aligns.length else "") + ">" + inline(cell) + "</td>"
+                end
+                table += "</tr>\n"
+                i += 1
+            end
+            out += table + "</tbody>\n</table>\n"
+            continue
+        end
+        # Setext headings: text underlined with === or ---.
+        if i + 1 < stop and lines[i + 1].trim() != "" and (lines[i + 1].trim().replace("=", "") == "" or lines[i + 1].trim().replace("-", "") == "") and list_marker(line) == null do
+            var tag = "h1" if lines[i + 1].trim()[0] == '=' else "h2"
+            out += "<" + tag + ">" + inline(line.trim()) + "</" + tag + ">\n"
+            i += 2
+            continue
+        end
+        # A paragraph: lines up to a blank line or another block.
+        string[] para = []
+        while i < stop and not blank(lines[i]) do
+            var l = lines[i]
+            if para.length > 0 and (heading_level(l) > 0 or is_fence(l) or l.trim_start().starts_with(">") or
+                                    (list_marker(l) != null and indentation(l) < 4) or is_rule(l)) do
+                break
+            end
+            para.push(l)
+            i += 1
+        end
+        var joined = ""
+        for k in 0..<para.length do
+            var l = para[k]
+            var hard = l.ends_with("  ") or (l.ends_with("\\") and not l.ends_with("\\\\"))
+            var t = l.trim()
+            if t.ends_with("\\") and hard do
+                t = t.slice(0, t.length - 1)
+            end
+            joined += inline(t)
+            if k + 1 < para.length do
+                joined += "<br>\n" if hard else "\n"
+            end
+        end
+        out += "<p>" + joined + "</p>\n"
+    end
+    return out
+end
+
+# Inline markup: code spans, emphasis, links, images, autolinks, and escapes.
+function inline(string text) returns string
+    var chars = text.chars()
+    var out = ""
+    int i = 0
+    while i < chars.length do
+        var c = chars[i]
+        # Backslash escapes of punctuation.
+        if c == '\\' and i + 1 < chars.length and "\\`*_{{}}[]()#+-.!|~<>\"".contains(string(chars[i + 1])) do
+            out += escape(string(chars[i + 1]))
+            i += 2
+            continue
+        end
+        # Code spans: `code` or ``code with ` inside``.
+        if c == '`' do
+            int ticks = 0
+            while i + ticks < chars.length and chars[i + ticks] == '`' do
+                ticks += 1
+            end
+            var fence = "`".repeat(ticks)
+            var rest = "".join(chars[i + ticks..<chars.length])
+            var close = rest.find(fence)
+            if close >= 0 do
+                out += "<code>" + escape(rest.slice(0, close).trim()) + "</code>"
+                i += ticks + close + ticks
+                continue
+            end
+            out += fence
+            i += ticks
+            continue
+        end
+        # Autolinks: <https://...> and <name@example.com>.
+        if c == '<' do
+            var rest = "".join(chars[i + 1..<chars.length])
+            var close = rest.find(">")
+            if close > 0 do
+                var target = rest.slice(0, close)
+                if (target.starts_with("http://") or target.starts_with("https://") or target.starts_with("mailto:")) and not target.contains(" ") do
+                    out += "<a href=\"" + escape(target) + "\">" + escape(target) + "</a>"
+                    i += close + 2
+                    continue
+                end
+                if target.contains("@") and not target.contains(" ") and not target.contains(":") do
+                    out += "<a href=\"mailto:" + escape(target) + "\">" + escape(target) + "</a>"
+                    i += close + 2
+                    continue
+                end
+            end
+        end
+        # Images and links: ![alt](src "title") and [text](href "title").
+        if (c == '!' and i + 1 < chars.length and chars[i + 1] == '[') or c == '[' do
+            var image = c == '!'
+            var open = i + 1 if image else i
+            var link = link_at(chars, open)
+            if link != null do
+                var label = link[0]
+                var target = link[1]
+                var title = link[2]
+                var title_attr = ""
+                if title != "" do
+                    title_attr = " title=\"" + escape(title) + "\""
+                end
+                if image do
+                    out += "<img src=\"" + escape(target) + "\" alt=\"" + escape(label) + "\"" + title_attr + ">"
+                else do
+                    out += "<a href=\"" + escape(target) + "\"" + title_attr + ">" + inline(label) + "</a>"
+                end
+                i = int(link[3])
+                continue
+            end
+        end
+        # Strong, emphasis, and strikethrough.
+        if c == '*' or c == '_' or c == '~' do
+            int run = 0
+            while i + run < chars.length and chars[i + run] == c do
+                run += 1
+            end
+            var word_inside = c == '_' and i > 0 and is_word(chars[i - 1])
+            if (c != '~' or run == 2) and not word_inside and i + run < chars.length and chars[i + run] != ' ' do
+                var width = 2 if run >= 2 else 1
+                var marker = string(c).repeat(width)
+                var rest = "".join(chars[i + width..<chars.length])
+                var close = closing(rest, marker, c)
+                if close > 0 do
+                    var tag = "del" if c == '~' else ("strong" if width == 2 else "em")
+                    out += "<" + tag + ">" + inline(rest.slice(0, close)) + "</" + tag + ">"
+                    i += width + close + width
+                    continue
+                end
+            end
+            out += escape(string(c).repeat(run))
+            i += run
+            continue
+        end
+        out += escape(string(c))
+        i += 1
+    end
+    return out
+end
+
+private function is_word(char c) returns bool
+    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9')
+end
+
+# Where `marker` closes emphasis in `rest` (not after a space), or -1.
+private function closing(string rest, string marker, char c) returns int
+    int from = 0
+    while true do
+        var at = rest.slice(from).find(marker)
+        if at < 0 do
+            return -1
+        end
+        at += from
+        var after = at + marker.length
+        var before_ok = at > 0 and rest[at - 1] != ' '
+        var after_ok = after >= rest.length or rest[after] != c
+        if c == '_' and after < rest.length and is_word(rest[after]) do
+            after_ok = false
+        end
+        if before_ok and after_ok do
+            return at
+        end
+        from = at + 1
+    end
+    return -1
+end
+
+# A link starting at the `[` at `open`: [label, target, title, the index after it], or null.
+private function link_at(char[] chars, int open) returns string[]?
+    int depth = 0
+    int k = open
+    while k < chars.length do
+        if chars[k] == '\\' do
+            k += 2
+            continue
+        end
+        if chars[k] == '[' do
+            depth += 1
+        else if chars[k] == ']' do
+            depth -= 1
+            if depth == 0 do
+                break
+            end
+        end
+        k += 1
+    end
+    if k >= chars.length or k + 1 >= chars.length or chars[k + 1] != '(' do
+        return null
+    end
+    var label = "".join(chars[open + 1..<k])
+    int j = k + 2
+    int parens = 0
+    var inside = ""
+    while j < chars.length do
+        if chars[j] == '(' do
+            parens += 1
+        else if chars[j] == ')' do
+            if parens == 0 do
+                break
+            end
+            parens -= 1
+        end
+        inside += chars[j]
+        j += 1
+    end
+    if j >= chars.length do
+        return null
+    end
+    var target = inside.trim()
+    var title = ""
+    var space = target.find(" \"")
+    if space > 0 and target.ends_with("\"") do
+        title = target.slice(space + 2, target.length - 1)
+        target = target.slice(0, space)
+    end
+    if target.starts_with("<") and target.ends_with(">") do
+        target = target.slice(1, target.length - 1)
+    end
+    return [label, target, title, string(j + 1)]
+end

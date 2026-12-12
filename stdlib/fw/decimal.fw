@@ -1,4 +1,4 @@
-# Exact decimal numbers for money and other base-10 quantities: a BigInt of units and a
+# Exact decimal numbers for money and other base-10 quantities: a bigint of units and a
 # scale (digits after the point). Addition, subtraction, and multiplication are exact;
 # division rounds to a chosen number of places.
 #
@@ -11,40 +11,40 @@
 import bigint
 
 # How to round a value that lies between two results.
-enum Rounding
+enum rounding
     HalfEven, HalfUp, Down, Up, Floor, Ceiling
 end
 
-class Decimal
-    private readonly bigint.BigInt units
+class decimal
+    private readonly bigint.bigint units
     private readonly int scale
 
-    function operator +(Decimal other) returns Decimal
+    function operator +(decimal other) returns decimal
         var s = max_scale(this.scale, other.scale)
-        return Decimal(this.rescaled(s) + other.rescaled(s), s)
+        return decimal(this.rescaled(s) + other.rescaled(s), s)
     end
 
-    function operator -(Decimal other) returns Decimal
+    function operator -(decimal other) returns decimal
         var s = max_scale(this.scale, other.scale)
-        return Decimal(this.rescaled(s) - other.rescaled(s), s)
+        return decimal(this.rescaled(s) - other.rescaled(s), s)
     end
 
-    function operator -() returns Decimal
-        return Decimal(-this.units, this.scale)
+    function operator -() returns decimal
+        return decimal(-this.units, this.scale)
     end
 
-    function operator *(Decimal other) returns Decimal
-        return Decimal(this.units * other.units, this.scale + other.scale)
+    function operator *(decimal other) returns decimal
+        return decimal(this.units * other.units, this.scale + other.scale)
     end
 
     # Division rounded half-even to 20 places past the larger scale, with trailing zeros
     # removed. Use divide to choose places and rounding.
-    function operator /(Decimal other) returns Decimal
-        return this.divide(other, max_scale(this.scale, other.scale) + 20, Rounding.HalfEven).normalized()
+    function operator /(decimal other) returns decimal
+        return this.divide(other, max_scale(this.scale, other.scale) + 20, rounding.HalfEven).normalized()
     end
 
     # Division rounded to `places` digits after the point.
-    function divide(Decimal other, int places, Rounding mode = Rounding.HalfEven) returns Decimal
+    function divide(decimal other, int places, rounding mode = rounding.HalfEven) returns decimal
         if other.units.is_zero() do
             throw NumericError("division by zero")
         end
@@ -60,31 +60,31 @@ class Decimal
         else do
             denominator = denominator * ten_power(-shift)
         end
-        return Decimal(rounded_quotient(numerator, denominator, mode), places)
+        return decimal(rounded_quotient(numerator, denominator, mode), places)
     end
 
     # The value rounded to `places` digits after the point.
-    function round(int places, Rounding mode = Rounding.HalfEven) returns Decimal
+    function round(int places, rounding mode = rounding.HalfEven) returns decimal
         if places >= this.scale do
-            return Decimal(this.rescaled(places), places)
+            return decimal(this.rescaled(places), places)
         end
-        return Decimal(rounded_quotient(this.units, ten_power(this.scale - places), mode), places)
+        return decimal(rounded_quotient(this.units, ten_power(this.scale - places), mode), places)
     end
 
-    function compare(Decimal other) returns int
+    function compare(decimal other) returns int
         var s = max_scale(this.scale, other.scale)
         return this.rescaled(s).compare(other.rescaled(s))
     end
 
-    function operator ==(Decimal other) returns bool
+    function operator ==(decimal other) returns bool
         return this.compare(other) == 0
     end
 
-    function operator <(Decimal other) returns bool
+    function operator <(decimal other) returns bool
         return this.compare(other) < 0
     end
 
-    function equals(Decimal other) returns bool
+    function equals(decimal other) returns bool
         return this.compare(other) == 0
     end
 
@@ -92,8 +92,8 @@ class Decimal
         return this.normalized().units.hash()
     end
 
-    function abs returns Decimal
-        return Decimal(this.units.abs(), this.scale)
+    function abs returns decimal
+        return decimal(this.units.abs(), this.scale)
     end
 
     function signum returns int
@@ -106,7 +106,7 @@ class Decimal
     end
 
     # The same value without trailing zeros after the point.
-    function normalized returns Decimal
+    function normalized returns decimal
         var u = this.units
         var s = this.scale
         var ten = bigint.of(10)
@@ -117,11 +117,11 @@ class Decimal
         if u.is_zero() do
             s = 0
         end
-        return Decimal(u, s)
+        return decimal(u, s)
     end
 
     # The units at a larger scale.
-    function rescaled(int s) returns bigint.BigInt
+    function rescaled(int s) returns bigint.bigint
         if s == this.scale do
             return this.units
         end
@@ -156,12 +156,12 @@ function max_scale(int a, int b) returns int
     return b
 end
 
-function ten_power(int n) returns bigint.BigInt
+function ten_power(int n) returns bigint.bigint
     return bigint.of(10).pow(n)
 end
 
 # numerator / denominator rounded to an integer.
-function rounded_quotient(bigint.BigInt numerator, bigint.BigInt denominator, Rounding mode) returns bigint.BigInt
+function rounded_quotient(bigint.bigint numerator, bigint.bigint denominator, rounding mode) returns bigint.bigint
     var (q, r) = numerator.divmod(denominator)
     if r.is_zero() do
         return q
@@ -175,26 +175,26 @@ function rounded_quotient(bigint.BigInt numerator, bigint.BigInt denominator, Ro
     var twice = r.abs() * bigint.of(2)
     var c = twice.compare(denominator.abs())
     match mode
-        case Rounding.Down do
+        case rounding.Down do
             return q
-        case Rounding.Up do
+        case rounding.Up do
             return away
-        case Rounding.Floor do
+        case rounding.Floor do
             if negative do
                 return away
             end
             return q
-        case Rounding.Ceiling do
+        case rounding.Ceiling do
             if negative do
                 return q
             end
             return away
-        case Rounding.HalfUp do
+        case rounding.HalfUp do
             if c >= 0 do
                 return away
             end
             return q
-        case Rounding.HalfEven do
+        case rounding.HalfEven do
             if c > 0 or (c == 0 and not (q % bigint.of(2)).is_zero()) do
                 return away
             end
@@ -203,12 +203,12 @@ function rounded_quotient(bigint.BigInt numerator, bigint.BigInt denominator, Ro
 end
 
 # A decimal with an int's value.
-function of(int value) returns Decimal
-    return Decimal(bigint.of(value), 0)
+function of(int value) returns decimal
+    return decimal(bigint.of(value), 0)
 end
 
 # Parses text such as "12", "-0.50", or "1.5e3".
-function parse(string text) returns Decimal
+function parse(string text) returns decimal
     var t = text.trim().replace("_", "")
     int exponent = 0
     var e = t.lower().find("e")
@@ -232,7 +232,7 @@ function parse(string text) returns Decimal
     var units = bigint.parse(t)
     s -= exponent
     if s < 0 do
-        return Decimal(units * ten_power(-s), 0)
+        return decimal(units * ten_power(-s), 0)
     end
-    return Decimal(units, s)
+    return decimal(units, s)
 end

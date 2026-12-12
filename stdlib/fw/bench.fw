@@ -1,0 +1,196 @@
+# Timing and comparing code.
+#
+#     import bench
+#     var fast = bench.run("join", function()
+#         var s = "-".join(["a", "b", "c"])
+#     end)
+#     var slow = bench.run("concat", function()
+#         var s = "a" + "-" + "b" + "-" + "c"
+#     end)
+#     print bench.compare([fast, slow])
+#
+# `run` warms the code up, then repeats it in batches until about `seconds` have passed, so
+# quick and slow code both get a steady reading. Each batch is timed with the monotonic clock;
+# the result keeps the per-call time of every batch for the mean, median, best, and spread.
+import time
+import math
+
+# The timings of one benchmark, in seconds per call.
+class result
+    string name
+    int calls
+    double mean
+    double median
+    double best
+    double worst
+    double deviation
+
+    # Calls per second at the median time.
+    function per_second returns double
+        if this.median <= 0.0 do
+            return 0.0
+        end
+        return 1.0 / this.median
+    end
+
+    # The spread as a percentage of the mean.
+    function spread returns double
+        if this.mean <= 0.0 do
+            return 0.0
+        end
+        return this.deviation / this.mean * 100.0
+    end
+
+    function to_string returns string
+        return this.name + ": " + duration(this.median) + "/call (best " + duration(this.best) +
+            ", +-" + string(math.round(this.spread() * 10.0) / 10.0) + "%, " + string(this.calls) +
+            " calls)"
+    end
+end
+
+# A stopwatch: `var t = bench.timer()`, then `t.lap()` and `t.elapsed()`.
+class timer
+    double started = time.monotonic()
+    double last = time.monotonic()
+
+    # Seconds since the previous lap (or the start), starting a new lap.
+    function lap returns double
+        var now = time.monotonic()
+        var seconds = now - this.last
+        this.last = now
+        return seconds
+    end
+
+    # Seconds since the start.
+    function elapsed returns double
+        return time.monotonic() - this.started
+    end
+
+    function reset
+        this.started = time.monotonic()
+        this.last = this.started
+    end
+end
+
+# The seconds one call of `work` takes.
+function seconds(function() returns void work) returns double
+    var start = time.monotonic()
+    work()
+    return time.monotonic() - start
+end
+
+# A duration in the largest unit that keeps it above 1: ns, us, ms, or s.
+function duration(double seconds) returns string
+    var value = seconds
+    var unit = "s"
+    if seconds < 0.000001 do
+        value = seconds * 1000000000.0
+        unit = "ns"
+    else if seconds < 0.001 do
+        value = seconds * 1000000.0
+        unit = "us"
+    else if seconds < 1.0 do
+        value = seconds * 1000.0
+        unit = "ms"
+    end
+    var digits = 2
+    if value >= 100.0 do
+        digits = 0
+    else if value >= 10.0 do
+        digits = 1
+    end
+    var scale = math.pow(10.0, double(digits))
+    var rounded = math.round(value * scale) / scale
+    if digits == 0 do
+        return string(int(rounded)) + " " + unit
+    end
+    return string(rounded) + " " + unit
+end
+
+# Times `work` for about `seconds` (after a short warm-up) and returns the result.
+function measure(string name, function() returns void work, double seconds = 1.0) returns result
+    # Warm up, and find a batch size that takes about 10 ms.
+    int batch = 1
+    while true do
+        var start = time.monotonic()
+        for i in 0..<batch do
+            work()
+        end
+        var took = time.monotonic() - start
+        if took >= 0.01 or batch >= 1000000000 do
+            break
+        end
+        if took < 0.001 do
+            batch *= 10
+        else do
+            batch *= 2
+        end
+    end
+    double[] samples = []
+    int calls = 0
+    var begin = time.monotonic()
+    while samples.length < 5 or (time.monotonic() - begin < seconds and samples.length < 10000) do
+        var start = time.monotonic()
+        for i in 0..<batch do
+            work()
+        end
+        samples.push((time.monotonic() - start) / double(batch))
+        calls += batch
+    end
+    return summarize(name, samples, calls)
+end
+
+# Times `work`, prints the result, and returns it.
+function run(string name, function() returns void work, double seconds = 1.0) returns result
+    var r = measure(name, work, seconds)
+    print r
+    return r
+end
+
+# Statistics of per-call times.
+function summarize(string name, double[] samples, int calls) returns result
+    var sorted = samples.copy()
+    sorted.sort()
+    double total = 0.0
+    for s in sorted do
+        total += s
+    end
+    var mean = total / double(sorted.length)
+    double squares = 0.0
+    for s in sorted do
+        squares += (s - mean) * (s - mean)
+    end
+    var middle = sorted.length // 2
+    var median = sorted[middle]
+    if sorted.length % 2 == 0 do
+        median = (sorted[middle - 1] + sorted[middle]) / 2.0
+    end
+    return result(name, calls, mean, median, sorted[0], sorted[sorted.length - 1],
+                  math.sqrt(squares / double(sorted.length)))
+end
+
+# A table of results, fastest first, with each one's speed relative to the fastest.
+function compare(result[] results) returns string
+    if results.length == 0 do
+        return ""
+    end
+    var sorted = results.copy()
+    sorted.sort(function(result a, result b) => a.median < b.median)
+    var fastest = sorted[0].median
+    int width = 4
+    for r in sorted do
+        if r.name.length > width do
+            width = r.name.length
+        end
+    end
+    var out = "name".pad_end(width) + "  " + "median".pad_start(10) + "  " + "best".pad_start(10) + "  relative\n"
+    for r in sorted do
+        var relative = "fastest"
+        if r != sorted[0] and fastest > 0.0 do
+            relative = string(math.round(r.median / fastest * 100.0) / 100.0) + "x slower"
+        end
+        out += r.name.pad_end(width) + "  " + duration(r.median).pad_start(10) + "  " +
+            duration(r.best).pad_start(10) + "  " + relative + "\n"
+    end
+    return out
+end

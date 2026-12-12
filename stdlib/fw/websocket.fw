@@ -1,0 +1,318 @@
+# WebSocket clients and servers (RFC 6455), for live pages and apps.
+#
+#     import websocket
+#
+#     # A server: each client runs `chat` on its own thread.
+#     function chat(websocket.connection client)
+#         client.send("welcome")
+#         var text = client.receive()
+#         while text != null do
+#             client.send("echo: " + text)
+#             text = client.receive()
+#         end
+#     end
+#     websocket.serve(8081, chat)
+#
+#     # A client.
+#     var socket = websocket.connect("ws://localhost:8081/")
+#     socket.send("hello")
+#     print socket.receive()
+#     socket.close()
+#
+# In a page, `new WebSocket("ws://" + location.hostname + ":8081/")` talks to the server, which
+# runs beside a `web` server on its own port. `receive` answers pings and returns the next text or
+# binary message (`last_binary` tells which), or null once the connection has closed. Plain
+# `ws://` URLs are supported; `wss://` needs a TLS proxy in front for now. Messages are limited
+# to 64 MiB.
+import net
+import thread
+import crypto
+import encoding
+
+private const string GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+private const int LIMIT = 67108864
+
+# One open WebSocket.
+class connection
+    net.socket socket
+    # Whether this end is the client (which masks what it sends).
+    bool client
+    # The request path (on a server, as the client asked for it) and the request headers, with
+    # lowercase names.
+    string path = "/"
+    map<string, string> headers = {}
+    # Whether the last message received was binary.
+    bool last_binary = false
+    bool open = true
+    # Bytes received but not yet read (internal).
+    string pending = ""
+
+    # Sends a text message.
+    function send(string text)
+        this.frame(1, text)
+    end
+
+    # Sends a binary message.
+    function send_binary(string data)
+        this.frame(2, data)
+    end
+
+    function ping(string data = "")
+        this.frame(9, data)
+    end
+
+    # Closes the connection with a status code (1000 is a normal close).
+    function close(int code = 1000, string reason = "")
+        if not this.open do
+            return
+        end
+        try
+            this.frame(8, encoding.byte(code // 256) + encoding.byte(code % 256) + reason)
+        catch NetworkError e
+        end
+        this.open = false
+        this.socket.close()
+    end
+
+    # The next message, or null once the connection is closed.
+    function receive returns string?
+        var message = ""
+        int kind = 0
+        while this.open do
+            var head = this.take(2)
+            if head == null do
+                this.open = false
+                return null
+            end
+            var first = encoding.byte_at(head, 0)
+            var second = encoding.byte_at(head, 1)
+            var final = first >= 128
+            var opcode = first % 16
+            var masked = second >= 128
+            int length = second % 128
+            if length == 126 do
+                var extended = this.take(2)
+                if extended == null do
+                    return this.lost()
+                end
+                length = encoding.byte_at(extended, 0) * 256 + encoding.byte_at(extended, 1)
+            else if length == 127 do
+                var extended = this.take(8)
+                if extended == null do
+                    return this.lost()
+                end
+                length = 0
+                for i in 0..<8 do
+                    length = length * 256 + encoding.byte_at(extended, i)
+                    if length > LIMIT do
+                        this.close(1009)
+                        throw NetworkError("websocket message too large")
+                    end
+                end
+            end
+            var mask = ""
+            if masked do
+                var m = this.take(4)
+                if m == null do
+                    return this.lost()
+                end
+                mask = m
+            end
+            var payload = ""
+            if length > 0 do
+                var p = this.take(length)
+                if p == null do
+                    return this.lost()
+                end
+                payload = encoding.xor(p, mask) if masked else p
+            end
+            if opcode == 8 do
+                # Close: answer it and report the end.
+                if this.open do
+                    try
+                        this.frame(8, encoding.byte_slice(payload, 0, 2))
+                    catch NetworkError e
+                    end
+                end
+                this.open = false
+                this.socket.close()
+                return null
+            else if opcode == 9 do
+                this.frame(10, payload)
+                continue
+            else if opcode == 10 do
+                continue
+            end
+            if opcode == 1 or opcode == 2 do
+                kind = opcode
+                message = payload
+            else do
+                message += payload
+            end
+            if encoding.byte_length(message) > LIMIT do
+                this.close(1009)
+                throw NetworkError("websocket message too large")
+            end
+            if final do
+                this.last_binary = kind == 2
+                return message
+            end
+        end
+        return null
+    end
+
+    private function lost returns string?
+        this.open = false
+        return null
+    end
+
+    # The next `count` bytes from the socket, or null at the end of the stream.
+    private function take(int count) returns string?
+        while encoding.byte_length(this.pending) < count do
+            var chunk = this.socket.receive(65536)
+            if chunk == "" do
+                return null
+            end
+            this.pending += chunk
+        end
+        var out = encoding.byte_slice(this.pending, 0, count)
+        this.pending = encoding.byte_slice(this.pending, count)
+        return out
+    end
+
+    private function frame(int opcode, string payload)
+        if not this.open do
+            throw NetworkError("websocket is closed")
+        end
+        var length = encoding.byte_length(payload)
+        var head = encoding.byte(128 + opcode)
+        var bit = 128 if this.client else 0
+        if length < 126 do
+            head += encoding.byte(bit + length)
+        else if length < 65536 do
+            head += encoding.byte(bit + 126) + encoding.byte(length // 256) + encoding.byte(length % 256)
+        else do
+            head += encoding.byte(bit + 127)
+            var digits = ""
+            int rest = length
+            for i in 0..<8 do
+                digits = encoding.byte(rest % 256) + digits
+                rest = rest // 256
+            end
+            head += digits
+        end
+        if this.client do
+            var mask = crypto.random_bytes(4)
+            this.socket.send(head + mask + encoding.xor(payload, mask))
+        else do
+            this.socket.send(head + payload)
+        end
+    end
+end
+
+# Reads an HTTP head (up to the blank line) from a socket: the first line and the headers.
+private function read_head(net.socket socket, connection c) returns string
+    var buffer = ""
+    while not buffer.contains("\r\n\r\n") do
+        var chunk = socket.receive(4096)
+        if chunk == "" do
+            throw NetworkError("websocket handshake: connection closed")
+        end
+        buffer += chunk
+        if encoding.byte_length(buffer) > 65536 do
+            throw NetworkError("websocket handshake: header too large")
+        end
+    end
+    var end_at = buffer.find("\r\n\r\n")
+    var lines = buffer.slice(0, end_at).split("\r\n")
+    for line in lines.slice(1) do
+        var colon = line.find(":")
+        if colon > 0 do
+            c.headers[line.slice(0, colon).trim().lower()] = line.slice(colon + 1).trim()
+        end
+    end
+    # Bytes after the head already belong to the WebSocket stream.
+    c.pending = encoding.byte_slice(buffer, encoding.byte_length(buffer.slice(0, end_at + 4)))
+    return lines[0]
+end
+
+private function accept_key(string key) returns string
+    return encoding.base64_encode(crypto.sha1_bytes(key + GUID))
+end
+
+# Completes the server side of the handshake on a socket a listener accepted.
+function accept(net.socket socket) returns connection
+    var c = connection(socket, false)
+    var request = read_head(socket, c)
+    var parts = request.split()
+    if parts.length < 2 or parts[0] != "GET" or not ("sec-websocket-key" in c.headers) do
+        socket.send("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        socket.close()
+        throw NetworkError("not a websocket request: " + request)
+    end
+    c.path = parts[1]
+    socket.send("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+                "Sec-WebSocket-Accept: " + accept_key(c.headers["sec-websocket-key"]) + "\r\n\r\n")
+    return c
+end
+
+# Connects to a ws:// URL.
+function connect(string url, map<string, string> headers = {}) returns connection
+    if url.starts_with("wss://") do
+        throw NetworkError("wss:// is not supported yet; connect through a TLS proxy")
+    end
+    if not url.starts_with("ws://") do
+        throw ValueError("a websocket URL starts with ws://, got '" + url + "'")
+    end
+    var rest = url.slice(5)
+    var slash = rest.find("/")
+    var authority = rest if slash < 0 else rest.slice(0, slash)
+    var path = "/" if slash < 0 else rest.slice(slash)
+    var host = authority
+    int port = 80
+    var colon = authority.find_last(":")
+    if colon > 0 and not authority.ends_with("]") do
+        host = authority.slice(0, colon)
+        port = int(authority.slice(colon + 1))
+    end
+    var socket = net.connect(host.replace("[", "").replace("]", ""), port)
+    var key = encoding.base64_encode(crypto.random_bytes(16))
+    var request = "GET " + path + " HTTP/1.1\r\nHost: " + authority + "\r\nUpgrade: websocket\r\n" +
+                  "Connection: Upgrade\r\nSec-WebSocket-Key: " + key + "\r\nSec-WebSocket-Version: 13\r\n"
+    for name, value in headers do
+        request += name + ": " + value + "\r\n"
+    end
+    socket.send(request + "\r\n")
+    var c = connection(socket, true)
+    c.path = path
+    var status = read_head(socket, c)
+    if not status.contains(" 101") do
+        socket.close()
+        throw NetworkError("websocket handshake refused: " + status)
+    end
+    if not ("sec-websocket-accept" in c.headers) or c.headers["sec-websocket-accept"] != accept_key(key) do
+        socket.close()
+        throw NetworkError("websocket handshake: wrong Sec-WebSocket-Accept")
+    end
+    return c
+end
+
+# Accepts clients on `port` forever, running `handler` for each on its own thread; the
+# connection closes when the handler returns.
+function serve(int port, function(connection) returns void handler, string host = "0.0.0.0")
+    var listener = net.listen(host, port)
+    while true do
+        var socket = listener.accept()
+        thread.spawn(function() returns void
+            try
+                var c = accept(socket)
+                try
+                    handler(c)
+                finally
+                    c.close()
+                end
+            catch NetworkError e
+            end
+        end)
+    end
+end

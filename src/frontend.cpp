@@ -136,7 +136,9 @@ size_t quotedEnd(const std::string &s, size_t p, char quote) {
     throw Error({}, "unterminated string");
 }
 // HTML void elements: `<br>` and `<input type="text">` need no `/>` or closing tag.
-bool htmlVoidTag(const std::string &tag) {
+bool htmlVoidTag(const std::string &name) {
+    // `<html.br>` (after `import html`) is the same void element as `<br>`.
+    const std::string &tag = name.rfind("html.", 0) == 0 ? name.substr(5) : name;
     static const std::set<std::string> tags = {"area", "base", "br",    "col",    "embed",
                                                "hr",   "img",  "input", "link",   "meta",
                                                "param", "source", "track", "wbr"};
@@ -1746,9 +1748,19 @@ EP Parser::outer() {
          peek().text == "[" || grouped || (callable && attachedSign(0)))) {
         auto n = node("call", "", e->loc);
         n->args.push_back(std::move(e));
+        Span bare;
+        if (pos > 0) {
+            bare.sline = tokens[pos - 1].endLine;
+            bare.scol = tokens[pos - 1].endColumn;
+        }
         do {
             n->args.push_back(expression());
         } while (accept(","));
+        if (pos > 0 && bare.sline > 0) {
+            bare.eline = tokens[pos - 1].endLine;
+            bare.ecol = tokens[pos - 1].endColumn;
+            bareCalls.push_back(bare);
+        }
         const auto &last = *n->args.back();
         if ((last.kind == "name" || last.kind == "member") &&
             !(peek().kind == "id" && peek().text == "else") &&
@@ -2594,21 +2606,25 @@ Function Parser::function(const std::string &owner, bool signatureOnly,
         throw Error(f.loc, "constructors are declared with constructor(...) ... end, not "
                            "function init");
     f.typeParams = typeParameters(&f.typeBounds);
-    if (accept("(")) {
-        if (!accept(")")) {
-            do {
-                Param p;
-                p.loc = peek().loc;
-                p.type = type();
-                p.name = identifier().text;
-                if (accept("="))
-                    p.value = expression();
-                f.params.push_back(std::move(p));
-            } while (accept(","));
+    // `function f(int x, int y) returns int` or, like constructors, without parentheses:
+    // `function f int x, int y returns int`.
+    bool parens = accept("(");
+    if (parens ? !accept(")")
+               : peek().text != "returns" && peek().kind != "nl" && peek().kind != "eof") {
+        do {
+            Param p;
+            p.loc = peek().loc;
+            p.type = type();
+            if (peek().kind != "id" || peek().text == "returns")
+                throw Error(peek().loc, "expected a parameter name after the type '" + p.type +
+                                            "' (parameters are written `type name`)");
+            p.name = identifier().text;
+            if (accept("="))
+                p.value = expression();
+            f.params.push_back(std::move(p));
+        } while (accept(","));
+        if (parens)
             expect(")");
-        }
-    } else if (peek().text != "returns" && peek().kind != "nl" && peek().kind != "eof") {
-        throw Error(peek().loc, "function declarations with parameters require parentheses");
     }
     if (f.name == "operator-" && f.params.empty())
         f.name = "operator-()"; // unary minus
@@ -3317,6 +3333,14 @@ Program Parser::parse() {
         lowerUnits(p);
     lowerReactive(p);
     p.usesPrelude = usesPrelude;
+    std::sort(bareCalls.begin(), bareCalls.end(), [](const Span &a, const Span &b) {
+        return std::tie(a.sline, a.scol, a.eline, a.ecol) < std::tie(b.sline, b.scol, b.eline, b.ecol);
+    });
+    for (auto &span : bareCalls)
+        if (!p.bareCalls.empty() && p.bareCalls.back().sline == span.sline && p.bareCalls.back().scol == span.scol)
+            p.bareCalls.back() = span; // a re-parse after backtracking: the last one stands
+        else
+            p.bareCalls.push_back(span);
     return p;
 }
 EP clone(const Expr &e) {

@@ -23,7 +23,7 @@ end
 
 # Markup that builds a document: <cogwheel.cw><cogwheel.heading name="Main">
 # <cogwheel.rawstr>Text</cogwheel.rawstr><cogwheel.conf key="name" value="danny">
-# </cogwheel.heading></cogwheel.cw>. `cogwheel.from_markup` turns it into a Node.
+# </cogwheel.heading></cogwheel.cw>. `cogwheel.from_markup` turns it into a node.
 component cw = <cw-doc>{attr inner}</cw-doc>
 component heading = <cw-heading name={attr name}>{attr inner}</cw-heading>
 component rawstr = <cw-rawstr>{attr inner}</cw-rawstr>
@@ -31,7 +31,7 @@ component conf = <cw-conf key={attr key} value={attr value} />
 
 # A part of a document. `kind` is "document", "section", "entry", "text", or "all" (the view
 # returned by selectorAll, which searches every level).
-class Node
+class node
     string kind
     # A section's heading text, or an entry's key.
     string name = ""
@@ -42,13 +42,13 @@ class Node
     # The source text of this node itself, with its line breaks: a heading line, an entry
     # line, or the lines of a text block. Empty for an entry or heading that was changed.
     string raw = ""
-    Node[] children = []
+    node[] children = []
     # The file a document was read from.
     string file = ""
 
     # `["#Name"]` is the section named Name, `[">key"]` (or `["key"]`) the entry key. Missing
     # parts raise KeyError.
-    function operator [](string selector) returns Node
+    function operator [](string selector) returns node
         var found = this.find(selector)
         if found == null do
             throw KeyError("no {describe(selector)} in {this.label()}")
@@ -57,7 +57,7 @@ class Node
     end
 
     # The first match of a selector, or null.
-    function find(string selector) returns Node?
+    function find(string selector) returns node?
         var want = parse_selector(selector)
         bool deep = this.kind == "all"
         return search(this.children, want[0], want[1], deep)
@@ -68,30 +68,30 @@ class Node
     end
 
     # Every match of a selector, at this level (or every level, for selectorAll).
-    function find_all(string selector) returns Node[]
+    function find_all(string selector) returns node[]
         var want = parse_selector(selector)
-        Node[] out = []
+        node[] out = []
         collect(this.children, want[0], want[1], this.kind == "all", out)
         return out
     end
 
     # The section with this name at any depth.
-    function getById(string id) returns Node
+    function getById(string id) returns node
         var found = search(this.children, "section", id.trim(), true)
         if found == null do
             throw KeyError("no section '{id}' in {this.label()}")
         end
         return found
     end
-    function get_by_id(string id) returns Node
+    function get_by_id(string id) returns node
         return this.getById(id)
     end
 
     # A view of this node whose selectors search every level below it.
-    function selectorAll returns Node
-        return Node("all", this.name, "", this.level, "", [this])
+    function selectorAll returns node
+        return node("all", this.name, "", this.level, "", [this])
     end
-    function selector_all returns Node
+    function selector_all returns node
         return this.selectorAll()
     end
 
@@ -138,14 +138,14 @@ class Node
     end
 
     # The sections, entries, and text blocks directly inside this one.
-    function sections returns Node[]
-        return this.children.filter(function(Node n) => n.kind == "section")
+    function sections returns node[]
+        return this.children.filter(function(node n) => n.kind == "section")
     end
-    function entries returns Node[]
-        return this.children.filter(function(Node n) => n.kind == "entry")
+    function entries returns node[]
+        return this.children.filter(function(node n) => n.kind == "entry")
     end
     function keys returns string[]
-        return this.entries().map(function(Node n) => n.name)
+        return this.entries().map(function(node n) => n.name)
     end
     # The text directly in this section (or a text block's own text), without entries.
     function text returns string
@@ -162,7 +162,7 @@ class Node
     end
 
     # Sets an entry of this section, adding it after the last entry (or the text) when missing.
-    function set(string key, string value) returns Node
+    function set(string key, string value) returns node
         var found = this.find(entry_selector(key))
         if found != null do
             var n = found
@@ -180,20 +180,20 @@ class Node
             end
             at = i + 1
         end
-        Node[] added = [Node("entry", key.trim(), value)]
+        node[] added = [node("entry", key.trim(), value)]
         this.insert_block(at, added)
         return this
     end
 
     # Adds a subsection at the end of this one and returns it.
-    function add_section(string name) returns Node
-        var section = Node("section", name.trim(), "", min_level(this.level + 1))
+    function add_section(string name) returns node
+        var section = node("section", name.trim(), "", min_level(this.level + 1))
         this.insert_block(this.children.length, [section])
         return section
     end
 
     # Adds a text block (a paragraph) after the entries and text of this section.
-    function add_text(string text) returns Node
+    function add_text(string text) returns node
         int at = 0
         for i, child in this.children do
             if child.kind == "section" do
@@ -201,7 +201,7 @@ class Node
             end
             at = i + 1
         end
-        this.insert_block(at, [Node("text", "", "", 0, text.trim() + "\n")])
+        this.insert_block(at, [node("text", "", "", 0, text.trim() + "\n")])
         return this
     end
 
@@ -274,9 +274,9 @@ class Node
     end
 
     # Inserts nodes at a child position, keeping a blank line between blocks.
-    function insert_block(int at, Node[] nodes) returns void
-        Node[] before = []
-        Node[] after = []
+    function insert_block(int at, node[] nodes) returns void
+        node[] before = []
+        node[] after = []
         for i, child in this.children do
             if i < at do
                 before.push(child)
@@ -292,13 +292,13 @@ class Node
             needs_gap = true
         end
         if needs_gap and (before.length > 0 or this.kind == "section") do
-            before.push(Node("text", "", "", 0, "\n"))
+            before.push(node("text", "", "", 0, "\n"))
         end
         for n in nodes do
             before.push(n)
         end
         if after.length > 0 and not starts_blank(after[0]) do
-            before.push(Node("text", "", "", 0, "\n"))
+            before.push(node("text", "", "", 0, "\n"))
         end
         for n in after do
             before.push(n)
@@ -311,7 +311,7 @@ private function min_level(int level) returns int
     return level if level <= 6 else 6
 end
 
-private function ends_blank(Node n) returns bool
+private function ends_blank(node n) returns bool
     if n.kind == "section" do
         if n.children.length == 0 do
             return false
@@ -321,7 +321,7 @@ private function ends_blank(Node n) returns bool
     return n.kind == "text" and (n.raw.trim() == "" or n.raw.ends_with("\n\n"))
 end
 
-private function starts_blank(Node n) returns bool
+private function starts_blank(node n) returns bool
     return n.kind == "text" and n.raw.lines().length > 0 and n.raw.lines()[0].trim() == ""
 end
 
@@ -347,7 +347,7 @@ private function describe(string selector) returns string
     return "{want[0]} '{want[1]}'"
 end
 
-private function search(Node[] nodes, string kind, string name, bool deep) returns Node?
+private function search(node[] nodes, string kind, string name, bool deep) returns node?
     for n in nodes do
         if n.kind == kind and n.name == name do
             return n
@@ -366,7 +366,7 @@ private function search(Node[] nodes, string kind, string name, bool deep) retur
     return null
 end
 
-private function collect(Node[] nodes, string kind, string name, bool deep, Node[] out) returns void
+private function collect(node[] nodes, string kind, string name, bool deep, node[] out) returns void
     for n in nodes do
         if n.kind == kind and n.name == name do
             out.push(n)
@@ -377,10 +377,10 @@ private function collect(Node[] nodes, string kind, string name, bool deep, Node
     end
 end
 
-private function remove_from(Node parent, string kind, string name, bool deep) returns bool
+private function remove_from(node parent, string kind, string name, bool deep) returns bool
     for i, n in parent.children do
         if n.kind == kind and n.name == name do
-            Node[] kept = []
+            node[] kept = []
             for j, other in parent.children do
                 if j != i do
                     kept.push(other)
@@ -400,7 +400,7 @@ private function remove_from(Node parent, string kind, string name, bool deep) r
     return false
 end
 
-private function flatten(Node n, string prefix, map<string, string> out) returns void
+private function flatten(node n, string prefix, map<string, string> out) returns void
     for child in n.children do
         if child.kind == "entry" do
             out[prefix + child.name] = child.value
@@ -570,9 +570,9 @@ private function split_lines(string text) returns string[]
 end
 
 # Reads .cw text.
-function parse(string text) returns Node
-    var doc = Node("document")
-    Node[] stack = [doc]
+function parse(string text) returns node
+    var doc = node("document")
+    node[] stack = [doc]
     string block = ""
     string fence = ""
     var body = text
@@ -605,7 +605,7 @@ function parse(string text) returns Node
         end
         var top = stack[stack.length - 1]
         if block != "" do
-            top.children.push(Node("text", "", "", 0, block))
+            top.children.push(node("text", "", "", 0, block))
             block = ""
         end
         if h[0] != "0" do
@@ -613,21 +613,21 @@ function parse(string text) returns Node
             while stack.length > 1 and stack[stack.length - 1].level >= level do
                 stack.pop()
             end
-            var section = Node("section", h[1], "", level, line)
+            var section = node("section", h[1], "", level, line)
             stack[stack.length - 1].children.push(section)
             stack.push(section)
         else do
-            top.children.push(Node("entry", e[0], e[1], 0, line))
+            top.children.push(node("entry", e[0], e[1], 0, line))
         end
     end
     if block != "" do
-        stack[stack.length - 1].children.push(Node("text", "", "", 0, block))
+        stack[stack.length - 1].children.push(node("text", "", "", 0, block))
     end
     return doc
 end
 
 # Reads a .cw file.
-function confile(string path) returns Node
+function confile(string path) returns node
     var doc = parse(fs.read(path))
     doc.file = path
     return doc
@@ -660,6 +660,6 @@ function render(element e) returns string
 end
 
 # A document from <cogwheel.cw> markup.
-function from_markup(element e) returns Node
+function from_markup(element e) returns node
     return parse(render(e))
 end

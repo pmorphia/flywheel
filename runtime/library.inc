@@ -816,6 +816,47 @@ Object *fw_encode(Frame *frame, Object *text, int64_t format, int64_t decode) {
         return string(frame, out);
     });
 }
+// Byte-level helpers for binary protocols: strings carry arbitrary bytes, but their length and
+// indices count characters.
+Object *fw_bytes_xor(Frame *frame, Object *data, Object *key) {
+    return nativeBoundary([&] {
+        auto &d = requireString(data)->text, &k = requireString(key)->text;
+        if (k.empty())
+            fail("encoding.xor needs a non-empty key", "ValueError");
+        std::string out(d.size(), '\0');
+        for (size_t i = 0; i < d.size(); ++i)
+            out[i] = static_cast<char>(d[i] ^ k[i % k.size()]);
+        return string(frame, out);
+    });
+}
+int64_t fw_byte_length(Object *text) {
+    return nativeBoundary([&]() -> int64_t { return static_cast<int64_t>(requireString(text)->text.size()); });
+}
+int64_t fw_byte_at(Object *text, int64_t index) {
+    return nativeBoundary([&]() -> int64_t {
+        auto &t = requireString(text)->text;
+        auto i = index < 0 ? index + static_cast<int64_t>(t.size()) : index;
+        if (i < 0 || i >= static_cast<int64_t>(t.size()))
+            fail("byte index " + std::to_string(index) + " out of range", "IndexError");
+        return static_cast<unsigned char>(t[static_cast<size_t>(i)]);
+    });
+}
+Object *fw_byte_slice(Frame *frame, Object *text, int64_t start, int64_t end) {
+    return nativeBoundary([&] {
+        auto &t = requireString(text)->text;
+        auto size = static_cast<int64_t>(t.size());
+        auto clamp = [&](int64_t v) { return std::max<int64_t>(0, std::min(size, v < 0 ? v + size : v)); };
+        auto a = clamp(start), b = end == INT64_MIN ? size : clamp(end);
+        return string(frame, b > a ? t.substr(static_cast<size_t>(a), static_cast<size_t>(b - a)) : std::string());
+    });
+}
+Object *fw_byte_string(Frame *frame, int64_t value) {
+    return nativeBoundary([&] {
+        if (value < 0 || value > 255)
+            fail("a byte is 0 to 255, got " + std::to_string(value), "ValueError");
+        return string(frame, std::string(1, static_cast<char>(value)));
+    });
+}
 // Constant-time comparison for secrets such as tokens and MACs.
 int64_t fw_secure_equal(Object *a, Object *b) {
     return nativeBoundary([&]() -> int64_t {

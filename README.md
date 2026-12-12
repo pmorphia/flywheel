@@ -2,7 +2,7 @@
 
 A C++20 compiler that turns Flywheel source into LLVM IR, native object files, and executables. Native markup and components become compiled element construction with escaped HTML serialization. Programs require neither Python nor a runtime interpreter.
 
-Flywheel is currently in its **beta** phase: version **2.34 (beta-34)** (`flywheel --version`).
+Flywheel is currently in its **beta** phase: version **2.35 (beta-35)** (`flywheel --version`).
 
 ## Why Flywheel
 
@@ -228,7 +228,7 @@ end
 ap.close()
 ```
 
-Game math is built in: `vector2`, `vector3`, and `vector4` (`<vector3 0 1 0>`) need no import and carry `normalized`, `lerp`, `cross`, and the rest, and `import vecmath.*` adds `Mat4` and `Quat` over them; Aperture uses the same types. Arrays of structs and numbers are stored as one contiguous block, so updating tens of thousands of particles a frame allocates nothing, and C libraries take those arrays, structs by value, and Flywheel functions as callbacks directly (see [native imports](docs/modules.md#structs-arrays-and-callbacks)). `flywheel --new --game NAME` starts a game project.
+Game math is built in: `vector2`, `vector3`, and `vector4` (`<vector3 0 1 0>`) need no import and carry `normalized`, `lerp`, `cross`, and the rest, and `import vecmath.*` adds `mat4` and `quat` over them; Aperture uses the same types. Arrays of structs and numbers are stored as one contiguous block, so updating tens of thousands of particles a frame allocates nothing, and C libraries take those arrays, structs by value, and Flywheel functions as callbacks directly (see [native imports](docs/modules.md#structs-arrays-and-callbacks)). `flywheel --new --game NAME` starts a game project.
 
 For animated pages rather than games, desktop windows call `window.on_frame(function(double elapsed) ...)` once per display frame and change the page in place; see [desktop windows](docs/desktop.md#animation).
 
@@ -261,4 +261,4 @@ The installed compiler locates its runtime archive in `../lib`; the C++ linker t
 
 ## VS Code
 
-The [Flywheel VS Code extension](https://github.com/pmorphia/vscode-flywheel) supplies syntax highlighting and snippets for `.fw` / `.fly` files, and starts `flywheel --lsp` for diagnostics, hover, go to definition, references, rename, completion, document symbols, and formatting (set `flywheel.path` if the compiler is not on `PATH`). Other editors can use `flywheel --lsp` through a generic LSP client.
+The [Flywheel VS Code extension](https://github.com/pmorphia/vscode-flywheel) supplies syntax highlighting and snippets for `.fw` / `.fly` files, and starts `flywheel --lsp` for diagnostics, hover, go to definition, references, rename, context-aware completion (members by type, modules and files, tags, auto-imports, and whole-line templates such as `__page__` and `__window__`), document symbols, formatting, and optional ghost parentheses on calls written without them (set `flywheel.path` if the compiler is not on `PATH`). Other editors can use `flywheel --lsp` through a generic LSP client.

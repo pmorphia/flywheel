@@ -29,7 +29,8 @@ Libraries are compiler-resolved declarations backed by C++ runtime functions; no
 | `compress` | gzip, zlib, deflate, CRC-32, zip archives |
 | `sqlite` | SQLite 3 databases |
 | `toml`, `yaml` | configuration formats, parsed to `json.value` |
-| `csv`, `url`, `log`, `args`, `bigint`, `decimal`, `random`, `metric`, `imperial`, `cogwheel`, `vecmath` | [library modules written in Flywheel](#library-modules) |
+| `ffi` | calling functions of shared libraries at run time — [ffi](#ffi) |
+| `cli`, `ansi`, `bench`, `xml`, `markdown`, `websocket`, `csv`, `url`, `log`, `args`, `bigint`, `decimal`, `random`, `metric`, `imperial`, `cogwheel`, `vecmath` | [library modules written in Flywheel](#library-modules) |
 
 ## Strings
 
@@ -290,6 +291,31 @@ SHA-1 and MD5 are for compatibility (checksums, legacy protocols), not for secur
 
 `base64_encode`/`base64_decode`, `base64url_encode`/`base64url_decode` (URL-safe, unpadded), `hex_encode`/`hex_decode`, `url_encode`/`url_decode` (percent-encoding of everything except unreserved characters), and `form_encode`/`form_decode` (as `url_*`, with `+` for spaces). Strings hold arbitrary bytes, so binary data round-trips. Malformed input raises `ValueError`.
 
+Binary protocols read and build bytes with `byte_length(text)` (the length in bytes, not characters), `byte_at(text, index)` (0 to 255; negative indices count from the end), `byte_slice(text, start, end)` (by byte offsets, clamped; `end` may be left out), `byte(n)` (a one-byte string), and `xor(data, key)` (each byte XOR the key, repeated), which masks WebSocket frames, among others.
+
+## ffi
+
+`ffi` calls functions of shared libraries at run time, without compiling anything (for C sources and headers compiled with the program, see [native imports](../docs/modules.md#native-imports-c-c-rust-and-zig)):
+
+```flywheel
+import ffi
+var libm = ffi.open("m")                      # libm.so.6, libm.dylib, or m.dll
+var cos = ffi.symbol(libm, "cos")
+print ffi.call(cos, "double(double)", 0.5)
+var libc = ffi.open("")                       # the program itself and the C library
+print ffi.call(ffi.symbol(libc, "strlen"), "size_t(const char *s)", "héllo")   # 6
+```
+
+| Function | Behavior |
+|---|---|
+| `open(name)` | a library handle (`int`): a path, or a short name tried as `libNAME.so`, `libNAME.so.N`, `libNAME.dylib`, or `NAME.dll`; `""` is the program itself |
+| `symbol(library, name)` | the address of a function or variable (`RuntimeError` when missing) |
+| `call(function, signature, args...)` | calls it; `signature` is a string literal such as `"double(double, int)"` or just a result type (`"int"`, the parameters then follow the arguments' types) |
+| `string(address)` | the NUL-terminated text at an address (`""` for 0) |
+| `close(library)` | unloads a library |
+
+Signature types: `int`, `long`, `int64`, `size_t` (64-bit integers); `int32`, `short`, `char`, `unsigned`, `uint8`... (32-bit and smaller, sign-extended); `bool`; `double`; `float`; `string` or `const char *` (a Flywheel string passed as its bytes, or a returned C string copied); `pointer` or any `T *` (an address as an `int`); and `void` for no result. Parameters may be named (`double x`). A call takes up to 12 arguments: on x86-64 Linux and macOS at most 6 of integer class and 8 floating; on ARM64 8 and 8. Variadic functions such as `printf` are not supported, structs are passed by address only, and the function must use the platform's C calling convention. `ffi` is not available in `--web` builds. Wrong signatures are undefined behavior, as in C.
+
 ## uuid
 
 `uuid.v4()` returns a random UUID and `uuid.v7()` one that starts with the Unix time in milliseconds (so v7 ids sort by creation time); both come from the secure random source. `uuid.is_valid(text)` checks the 8-4-4-4-12 hexadecimal form.
@@ -344,6 +370,45 @@ YAML support covers block mappings and sequences, flow collections, plain, quote
 
 These modules are written in Flywheel and built into the compiler; import them like any module.
 
+### cli
+
+Command-line programs with subcommands and generated help:
+
+```flywheel
+import cli
+var app = cli.app("notes", "Keeps notes.", "1.2.0")
+app.flag("verbose", "v", "print more")
+var add = app.command("add", "add a note")
+add.option("tag", "t", "a tag for the note", "misc")
+add.positional("text", "the note")
+var args = app.parse()                   # os.args() by default
+if args.command == "add" do
+    print "adding", args.get("text"), "tagged", args.get("tag"), args.flag("verbose")
+end
+```
+
+`flag(name, short, help)`, `option(name, short, help, default_value, required, env)` (with `env`, an environment variable supplies a value that was not given), `positional(name, help, many, required, default_value)`, and `command(name, help)` (which returns the subcommand, to declare its own arguments; subcommands nest) all chain. The parent's flags and options also apply after a subcommand. `parse` prints help for `-h`/`--help` and the version for `--version` (when the app has one) and exits 0; for a bad command line it prints the problem, the usage line, and a hint to standard error and exits 2, suggesting a close option name for a typo. `parse_or_throw` raises `cli.usage_error` (with `message` and `help`) instead. The `cli.result` has `command` (`""`, `"add"`, or nested such as `"remote add"`), `flag`, `get`, `has`, `integer`, `number`, and `list` (repeated options and `many` positionals). `args` (below) is the smaller parser without subcommands.
+
+### ansi
+
+Terminal styling and prompts. `bold`, `dim`, `italic`, `underline`, `inverse`, `strike`, the colors `black` ... `white` and `gray`, `color(text, name, background)` (also `bright_red` and the like), `rgb(text, r, g, b, background)`, and `color256(text, index, background)` return styled strings, which compose (`ansi.bold(ansi.red("x"))`). Styling is off when `NO_COLOR` is set or `TERM` is `dumb` (`FORCE_COLOR` or `set_enabled(true)` turns it on). `strip(text)` removes escape sequences, `width(text)` counts what shows, and `pad(text, columns)` pads styled text. `up`, `down`, `forward`, `back`, `move_to(row, column)`, `clear_screen`, `clear_line`, `hide_cursor`, `show_cursor`, `save_cursor`, and `restore_cursor` return control sequences; `status(text)` rewrites the current line. `progress(done, total, columns)` draws a bar, and `table(rows, header)` aligns columns. `prompt(question, default_value)`, `confirm(question, default_value)`, and `choose(question, options, default_index)` ask on the terminal.
+
+### bench
+
+`bench.run(name, work, seconds = 1.0)` warms `work` (a `function()`) up, repeats it in batches for about `seconds`, prints the result, and returns it; `measure` does the same without printing. A `bench.result` has `name`, `calls`, and per-call `mean`, `median`, `best`, `worst`, and `deviation` in seconds, plus `per_second()` and `spread()` (percent). `bench.compare(results)` returns a table, fastest first, with each one's slowdown relative to the fastest. `bench.seconds(work)` times one call, `bench.timer()` is a stopwatch (`lap`, `elapsed`, `reset`), and `bench.duration(seconds)` formats a time as ns, us, ms, or s.
+
+### xml
+
+`xml.parse(text)` returns the root `xml.node`. A node has `name` (`""` for text), `attributes`, `children`, and `content` (of text), with `get(key, default_value)`, `has(key)`, `child(name)` (the first child element, or null), `all(name)` (every element below, `"*"` for all), `element_children()`, `text()` (all text below), `set(key, value)`, `add(node)`, `add_text(text)`, and `encode(indent)` (`print` writes the XML). `xml.element(name, attributes)` and `xml.text(value)` build nodes, and `xml.escape`/`xml.unescape` convert text. Comments, processing instructions, the DOCTYPE, and whitespace-only text are skipped; CDATA becomes text; predefined entities and character references are decoded. Malformed input raises `ValueError` with the line.
+
+### markdown
+
+`markdown.render(text)` returns HTML for headings, paragraphs, line breaks, emphasis, strong, strikethrough, code spans, fenced (with a `language-` class) and indented code, block quotes, nested and task lists, links, images, autolinks, tables with alignment, and rules. Raw HTML is escaped, so untrusted text is safe to render. `markdown.tree(text)` returns the same as markup nodes for use inside markup: `<html.article>{markdown.tree(notes)}</html.article>`.
+
+### websocket
+
+WebSocket servers and clients (RFC 6455) over `net`: `websocket.serve(port, handler, host = "0.0.0.0")` runs `handler(websocket.connection)` on a thread per client, `websocket.accept(socket)` upgrades a socket a `net.listener` accepted, and `websocket.connect("ws://host:port/path", headers)` connects. A connection has `send(text)`, `send_binary(data)`, `ping()`, `receive()` (the next message, answering pings; null once closed; `last_binary` tells binary from text), `close(code, reason)`, and `path`, `headers`, and `open`. A page connects with `new WebSocket("ws://" + location.hostname + ":8081/")` to a server beside its `web` server. `wss://` needs a TLS proxy for now.
+
 ### cogwheel
 
 [Cogwheel](https://github.com/pmorphia/cogwheel) configuration files (`.cw`): Markdown where
@@ -359,7 +424,7 @@ conf.getById("User Section").set("name", "ann")
 conf.save()                                                # rewrites only the changed line
 ```
 
-`cogwheel.parse(text)` and `cogwheel.confile(path)` return a `cogwheel.Node` (`kind`, `name`,
+`cogwheel.parse(text)` and `cogwheel.confile(path)` return a `cogwheel.node` (`kind`, `name`,
 `value`, `level`, `children`). `node["#Name"]` and `node[">key"]` (or `node["key"]`) search the
 direct children and raise `KeyError`; `find` returns `Node?`, `has` a bool, `find_all` every
 match. `get`, `get_or`, `get_int`, `get_float`, `get_bool`, and `get_list` read values
@@ -376,18 +441,18 @@ key="name" value="danny"></cogwheel.heading></cogwheel.cw>)`, with `rawstr` for 
 
 ### url
 
-`url.parse(text)` returns a `url.Url` with `scheme`, `user`, `host`, `port` (0 when absent), `path`, `query`, and `fragment`, plus `params()` (decoded query), `effective_port()`, and `to_string()`. `url.join(base, reference)` resolves a relative reference (RFC 3986); `url.encode`/`url.decode` percent-encode; `url.parse_query(text)` and `url.query_string(map)` convert query strings.
+`url.parse(text)` returns a `url.url` with `scheme`, `user`, `host`, `port` (0 when absent), `path`, `query`, and `fragment`, plus `params()` (decoded query), `effective_port()`, and `to_string()`. `url.join(base, reference)` resolves a relative reference (RFC 3986); `url.encode`/`url.decode` percent-encode; `url.parse_query(text)` and `url.query_string(map)` convert query strings.
 
 ### log
 
-`log.debug`, `log.info`, `log.warn`, and `log.error` take a message and optional `map<string, string>` fields and write `2026-10-30T12:00:00.000Z INFO  message key=value` lines to standard error. `log.set_level(log.Level.Debug)` or `log.set_level_name("warn")` changes the threshold (default `Info`), `log.use_json(true)` writes JSON lines, and `log.to_file(path)` appends to a file.
+`log.debug`, `log.info`, `log.warn`, and `log.error` take a message and optional `map<string, string>` fields and write `2026-10-30T12:00:00.000Z INFO  message key=value` lines to standard error. `log.set_level(log.level.Debug)` or `log.set_level_name("warn")` changes the threshold (default `Info`), `log.use_json(true)` writes JSON lines, and `log.to_file(path)` appends to a file.
 
 ### args
 
 ```flywheel
 import args
 import os
-var cli = args.Parser("resize", "Resizes images.")
+var cli = args.parser("resize", "Resizes images.")
 cli.flag("verbose", "v", "print each file")
 cli.option("width", "w", "target width in pixels", "800")
 cli.positional("files", "images to resize", true)
@@ -395,7 +460,7 @@ var parsed = cli.parse(os.args())
 print parsed.flag("verbose"), parsed.integer("width"), parsed.list("files")
 ```
 
-Flags (`--verbose`, `-v`, combined `-vq`), options (`--width 640`, `--width=640`, `-w640`; repeated options collect into `list(name)`), positionals (`many` collects the rest), and `--` for literal arguments. `parse` prints generated help for `-h`/`--help` and exits 0, or prints the problem and usage to standard error and exits 2; `parse_or_throw` raises `args.Usage` instead. `get`, `integer`, `number`, `flag`, `list`, and `has` read the results.
+Flags (`--verbose`, `-v`, combined `-vq`), options (`--width 640`, `--width=640`, `-w640`; repeated options collect into `list(name)`), positionals (`many` collects the rest), and `--` for literal arguments. `parse` prints generated help for `-h`/`--help` and exits 0, or prints the problem and usage to standard error and exits 2; `parse_or_throw` raises `args.usage` instead. `get`, `integer`, `number`, `flag`, `list`, and `has` read the results.
 
 ### random
 
@@ -426,11 +491,11 @@ print random.weighted(["common", "rare"], [9.0, 1.0])
 
 Invalid ranges, probabilities, weights, and sample counts raise `ValueError`.
 
-`random.Generator(seed = 0)` is a generator with its own state, for simulations that must replay exactly (games with rollback or replays, procedural levels, tests): nothing else moves its sequence, and the same seed gives the same numbers on every Flywheel flavor and machine. It has the functions above as methods (`random`, `integer`, `below`, `uniform`, `chance`, `normal`, `choice`, `weighted`, `shuffle`, `shuffled`, `sample`), plus `reseed(n)`, `copy()` (a second generator at the same point), and `step()` (the raw next value). Its state is six integer fields, so `deep_copy` of a game state saves the generator too, and restoring the copy replays the same numbers. The algorithm is MRG32k3a (period about 2^191); its arithmetic stays exact in 53 bits, which is what makes it the same everywhere.
+`random.generator(seed = 0)` is a generator with its own state, for simulations that must replay exactly (games with rollback or replays, procedural levels, tests): nothing else moves its sequence, and the same seed gives the same numbers on every Flywheel flavor and machine. It has the functions above as methods (`random`, `integer`, `below`, `uniform`, `chance`, `normal`, `choice`, `weighted`, `shuffle`, `shuffled`, `sample`), plus `reseed(n)`, `copy()` (a second generator at the same point), and `step()` (the raw next value). Its state is six integer fields, so `deep_copy` of a game state saves the generator too, and restoring the copy replays the same numbers. The algorithm is MRG32k3a (period about 2^191); its arithmetic stays exact in 53 bits, which is what makes it the same everywhere.
 
 ```flywheel
 import random
-var rng = random.Generator(2026)
+var rng = random.generator(2026)
 var saved = deep_copy(rng)
 print rng.integer(1, 6) == saved.integer(1, 6)   # true
 ```
@@ -441,18 +506,20 @@ Matrices and quaternions for games and graphics, in `double`s, over the built-in
 
 | Type | Operations |
 |---|---|
-| `Mat4()` (identity; fields `m0` … `m15`) | `*`, `transform(vector4)`, `transform_point(vector3)`, `transform_direction(vector3)`, `transposed`, `determinant`, `inverted` (`ValueError` when singular), `translated`, `rotated`, `scaled`, `at(row, column)`, `row`, `column` (`vector4`), `values()` (16 doubles); `Mat4.identity`, `translation`, `scaling`, `rotation(axis, degrees)`, `perspective(fov, aspect, near, far)`, `orthographic`, `look_at(eye, target, up)` |
-| `Quat()` (no rotation) | `*`, unary `-`, `rotate(vector3)`, `conjugate`, `inverted`, `normalized`, `dot`, `length`, `slerp(to, t)`, `to_matrix`, `axis`, `angle`; `Quat.identity`, `from_axis_angle(axis, degrees)`, `from_euler(pitch, yaw, roll)`, `between(from, to)` |
+| `mat4()` (identity; fields `m0` … `m15`) | `*`, `transform(vector4)`, `transform_point(vector3)`, `transform_direction(vector3)`, `transposed`, `determinant`, `inverted` (`ValueError` when singular), `translated`, `rotated`, `scaled`, `at(row, column)`, `row`, `column` (`vector4`), `values()` (16 doubles); `mat4.identity`, `translation`, `scaling`, `rotation(axis, degrees)`, `perspective(fov, aspect, near, far)`, `orthographic`, `look_at(eye, target, up)` |
+| `quat()` (no rotation) | `*`, unary `-`, `rotate(vector3)`, `conjugate`, `inverted`, `normalized`, `dot`, `length`, `slerp(to, t)`, `to_matrix`, `axis`, `angle`; `quat.identity`, `from_axis_angle(axis, degrees)`, `from_euler(pitch, yaw, roll)`, `between(from, to)` |
 
 ```flywheel
 import vecmath.*
-var turn = Quat.from_axis_angle(<vector3 0 1 0>, 90)
-var model = Mat4.translation(<vector3 10 0 0>) * turn.to_matrix()
+var turn = quat.from_axis_angle(<vector3 0 1 0>, 90)
+var model = mat4.translation(<vector3 10 0 0>) * turn.to_matrix()
 print model.transform_point(<vector3 1 0 0>)     # <vector3 x=10 y=0 z=-1>
-var view = Mat4.perspective(60, 16 / 9.0, 0.1, 100) * Mat4.look_at(<vector3 0 2 5>, vector3(), <vector3 0 1 0>)
+var view = mat4.perspective(60, 16 / 9.0, 0.1, 100) * mat4.look_at(<vector3 0 2 5>, vector3(), <vector3 0 1 0>)
 ```
 
-Libraries that re-export vecmath share its types: [Aperture](../aperture/README.md)'s `ap.Mat4` is `vecmath.Mat4` (through `public import vecmath.*`).
+Libraries that re-export vecmath share its types: [Aperture](../aperture/README.md)'s `ap.mat4` is `vecmath.mat4` (through `public import vecmath.*`).
+
+Library type names are lowercase, like native ones (`desktop.window`, `json.value`): `args.parser`, `bigint.bigint`, `cogwheel.node`, `decimal.decimal`, `log.level`, `random.generator`, `url.url`, `vecmath.mat4`, `vecmath.quat`. The capitalized names of earlier versions (`Mat4`, `random.Generator`, ...) still resolve to the same types.
 
 ### metric and imperial
 
@@ -469,7 +536,7 @@ print trip / 30min in kmph      # 25kmph
 
 `bigint.of(int)` and `bigint.parse(text)` create arbitrary-precision integers with `+ - * // %`, comparisons, `pow`, `abs`, `divmod`, `to_int`, and `to_string`. Division truncates toward zero like `int`.
 
-`decimal.parse("19.99")` and `decimal.of(n)` create exact decimal numbers for money: `+ - *` are exact, `/` divides to 20 extra places, `divide(other, places, rounding)` and `round(places, rounding)` round with `decimal.Rounding.HalfEven` (the default), `HalfUp`, `Down`, `Up`, `Floor`, or `Ceiling`. `normalized()` removes trailing zeros; text keeps the scale (`"1.50"`).
+`decimal.parse("19.99")` and `decimal.of(n)` create exact decimal numbers for money: `+ - *` are exact, `/` divides to 20 extra places, `divide(other, places, rounding)` and `round(places, rounding)` round with `decimal.rounding.HalfEven` (the default), `HalfUp`, `Down`, `Up`, `Floor`, or `Ceiling`. `normalized()` removes trailing zeros; text keeps the scale (`"1.50"`).
 
 ```flywheel
 import decimal

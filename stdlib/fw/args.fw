@@ -4,7 +4,7 @@
 # ```
 # import args
 # import os
-# var cli = args.Parser("resize", "Resizes images.")
+# var cli = args.parser("resize", "Resizes images.")
 # cli.flag("verbose", "v", "print each file")
 # cli.option("width", "w", "target width in pixels", "800")
 # cli.positional("files", "images to resize", true)
@@ -14,7 +14,7 @@
 import io
 import os
 
-class Spec
+class spec
     string name
     string short
     string help
@@ -24,13 +24,13 @@ class Spec
     bool many
 end
 
-# Raised by Parser.parse_or_throw for invalid command lines.
-class Usage
+# Raised by parser.parse_or_throw for invalid command lines.
+class usage
     string message
 end
 
 # The result of parsing: option values, flags, and positional arguments by name.
-class Parsed
+class parsed
     map<string, string> values = {}
     map<string, bool> flags = {}
     map<string, string[]> lists = {}
@@ -83,26 +83,26 @@ class Parsed
     end
 end
 
-class Parser
+class parser
     string program
     string description = ""
-    Spec[] options = []
-    Spec[] positionals = []
+    spec[] options = []
+    spec[] positionals = []
 
     # A boolean switch: --name or -s.
     function flag(string name, string short, string help)
-        this.options.push(Spec(name, short, help, false, "", false, false))
+        this.options.push(spec(name, short, help, false, "", false, false))
     end
 
     # An option with a value: --name value, --name=value, or -s value. Use "" for no short
-    # name and no default. Repeating an option keeps every value (see Parsed.list).
+    # name and no default. Repeating an option keeps every value (see parsed.list).
     function option(string name, string short, string help, string default_value = "")
-        this.options.push(Spec(name, short, help, true, default_value, false, false))
+        this.options.push(spec(name, short, help, true, default_value, false, false))
     end
 
     # A positional argument; `many` collects all remaining positionals (it must come last).
     function positional(string name, string help, bool many = false, bool required = true)
-        this.positionals.push(Spec(name, "", help, true, "", required, many))
+        this.positionals.push(spec(name, "", help, true, "", required, many))
     end
 
     function usage returns string
@@ -155,7 +155,7 @@ class Parser
         return out
     end
 
-    function find(string name, bool short) returns Spec?
+    function find(string name, bool short) returns spec?
         for o in this.options do
             if (short and o.short == name) or (not short and o.name == name) do
                 return o
@@ -164,13 +164,13 @@ class Parser
         return null
     end
 
-    # Parses arguments, raising Usage for an invalid command line; for -h or --help, the
-    # Usage message is "help".
-    function parse_or_throw(string[] arguments) returns Parsed
-        var parsed = Parsed()
+    # Parses arguments, raising usage for an invalid command line; for -h or --help, the
+    # usage message is "help".
+    function parse_or_throw(string[] arguments) returns parsed
+        var result = parsed()
         for o in this.options do
             if o.takes_value and o.default_value != "" do
-                parsed.values[o.name] = o.default_value
+                result.values[o.name] = o.default_value
             end
         end
         string[] loose = []
@@ -189,7 +189,7 @@ class Parser
                 continue
             end
             if a == "-h" or a == "--help" do
-                throw Usage("help")
+                throw usage("help")
             end
             if a.starts_with("--") do
                 var body = a.slice(2)
@@ -198,15 +198,15 @@ class Parser
                 if equals >= 0 do
                     name = body.slice(0, equals)
                 end
-                var spec = this.find(name, false)
-                if spec == null do
-                    throw Usage("unknown option --" + name)
+                var found = this.find(name, false)
+                if found == null do
+                    throw usage("unknown option --" + name)
                 end
-                if not spec.takes_value do
+                if not found.takes_value do
                     if equals >= 0 do
-                        throw Usage("--" + name + " does not take a value")
+                        throw usage("--" + name + " does not take a value")
                     end
-                    parsed.flags[name] = true
+                    result.flags[name] = true
                     continue
                 end
                 var value = ""
@@ -214,12 +214,12 @@ class Parser
                     value = body.slice(equals + 1)
                 else do
                     if i >= arguments.length do
-                        throw Usage("--" + name + " needs a value")
+                        throw usage("--" + name + " needs a value")
                     end
                     value = arguments[i]
                     i += 1
                 end
-                this.store(parsed, name, value, given)
+                this.store(result, name, value, given)
                 continue
             end
             # Short options: -v, -vq (several flags), -o value, -ovalue.
@@ -227,24 +227,24 @@ class Parser
             int k = 0
             while k < letters.length do
                 var letter = string(letters[k])
-                var spec = this.find(letter, true)
-                if spec == null do
-                    throw Usage("unknown option -" + letter)
+                var found = this.find(letter, true)
+                if found == null do
+                    throw usage("unknown option -" + letter)
                 end
-                if not spec.takes_value do
-                    parsed.flags[spec.name] = true
+                if not found.takes_value do
+                    result.flags[found.name] = true
                     k += 1
                     continue
                 end
                 var rest = a.slice(k + 2)
                 if rest == "" do
                     if i >= arguments.length do
-                        throw Usage("-" + letter + " needs a value")
+                        throw usage("-" + letter + " needs a value")
                     end
                     rest = arguments[i]
                     i += 1
                 end
-                this.store(parsed, spec.name, rest, given)
+                this.store(result, found.name, rest, given)
                 k = letters.length
             end
         end
@@ -257,38 +257,38 @@ class Parser
                     next += 1
                 end
                 if rest.length == 0 and p.required do
-                    throw Usage("missing " + p.name)
+                    throw usage("missing " + p.name)
                 end
-                parsed.lists[p.name] = rest
+                result.lists[p.name] = rest
             else if next < loose.length do
-                parsed.values[p.name] = loose[next]
+                result.values[p.name] = loose[next]
                 next += 1
             else if p.required do
-                throw Usage("missing " + p.name)
+                throw usage("missing " + p.name)
             end
         end
         if next < loose.length do
-            throw Usage("unexpected argument '" + loose[next] + "'")
+            throw usage("unexpected argument '" + loose[next] + "'")
         end
-        return parsed
+        return result
     end
 
-    function store(Parsed parsed, string name, string value, string[] given)
+    function store(parsed result, string name, string value, string[] given)
         if name in given do
-            parsed.lists[name].push(value)
+            result.lists[name].push(value)
         else do
             given.push(name)
-            parsed.lists[name] = [value]
+            result.lists[name] = [value]
         end
-        parsed.values[name] = value
+        result.values[name] = value
     end
 
     # Parses arguments; prints help and exits 0 for --help, or prints the problem and usage
     # to standard error and exits 2 for an invalid command line.
-    function parse(string[] arguments) returns Parsed
+    function parse(string[] arguments) returns parsed
         try
             return this.parse_or_throw(arguments)
-        catch Usage problem
+        catch usage problem
             if problem.message == "help" do
                 io.write(this.help())
                 os.exit(0)
@@ -296,6 +296,6 @@ class Parser
             io.write_error(this.program + ": " + problem.message + "\n" + this.usage() + "\n")
             os.exit(2)
         end
-        return Parsed()
+        return parsed()
     end
 end

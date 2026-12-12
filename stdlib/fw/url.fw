@@ -3,7 +3,7 @@ import encoding
 
 # The parts of a URL. `port` is 0 when the URL names none; `query` and `fragment` exclude
 # their `?` and `#`.
-class Url
+class url
     string scheme = ""
     string user = ""
     string host = ""
@@ -63,8 +63,8 @@ class Url
 end
 
 # Splits URL text into its parts. Raises ValueError for an invalid port or IPv6 host.
-function parse(string text) returns Url
-    var u = Url()
+function parse(string text) returns url
+    var u = url()
     var rest = text.trim()
     var hash = rest.find("#")
     if hash >= 0 do
@@ -158,7 +158,7 @@ function join(string base, string reference) returns string
         return r.to_string()
     end
     var b = parse(base)
-    var out = Url()
+    var out = url()
     out.scheme = b.scheme
     out.fragment = r.fragment
     if reference.starts_with("//") do

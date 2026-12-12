@@ -327,10 +327,11 @@ and then library and native modules. In a modules directory, a package is a dire
 - hover: the declaration's source line and its documentation comment;
 - go to definition and find references for locals, parameters, functions, classes, fields, methods, enum members, and names in imported local modules, packages, and library modules (including names inside string interpolations);
 - rename across open documents and the declaring file;
-- completion of names in scope, keywords, module members after `module.`, and class members after `this.`;
+- completion that follows the context: locals, parameters, globals, wildcard-imported names, keywords, and built-ins; module members after `module.`; fields and methods after `this.` and after a variable whose type its declaration shows (`Point p`, `var p = geo.Point(1)`, strings, arrays, maps, `desktop.window`); module names, local files, folders, and packages after `import`; files and folders inside path strings (`fs.read("data/`); tags and components after `<` (qualified `<html.h1>` after `import html`) and the open element after `</`; modules that are not imported yet, which add their `import` line when chosen; and whole-line templates such as `__page__` (an HTML page), `__window__` (a desktop window, adding `import desktop`), `__server__`, `__main__`, `__class__`, `__test__`, `__cli__`, `__try__`, `__for__`, and `__match__`;
+- `flywheel/bareCalls`, the calls written without parentheses (`print 1, 2`), which editors can show with ghost parentheses;
 - document symbols (the outline); and
 - whole-document formatting with the formatter above.
 
-Navigation uses a syntactic index of each file, so it works while a file has type errors; `obj.member` resolves through the classes that declare a member of that name. The compiler reports the first error it finds, so the server publishes one diagnostic at a time.
+Diagnostics wait until typing pauses for a quarter of a second, so completion and hover answer at once. Navigation uses a syntactic index of each file, so it works while a file has type errors, and while a line is half written (lines that do not parse are left out, and the last version that parsed fills in); `obj.member` resolves through the classes that declare a member of that name. The compiler reports the first error it finds, so the server publishes one diagnostic at a time.
 
 The [VS Code extension](https://github.com/pmorphia/vscode-flywheel) starts the server for `.fw` and `.fly` files; its `flywheel.path` setting names the compiler. Other editors can start `flywheel --lsp` from a generic LSP client.

@@ -1,0 +1,443 @@
+# Reading and writing XML.
+#
+#     import xml
+#     var doc = xml.parse("<feed><entry id=\"1\"><title>Hi &amp; bye</title></entry></feed>")
+#     for entry in doc.all("entry") do
+#         print entry.get("id"), entry.child("title").text()
+#     end
+#     var note = xml.element("note", {"lang": "en"})
+#     note.add(xml.element("body").add_text("a < b"))
+#     print note                       # <note lang="en"><body>a &lt; b</body></note>
+#
+# `parse` returns the root element. Comments, processing instructions (`<?xml ...?>`) and the
+# DOCTYPE are skipped, as is text that is only whitespace (indentation between elements); CDATA
+# sections become text. The five predefined entities and numeric
+# character references are decoded. Malformed documents raise ValueError naming the line.
+
+private const char APOSTROPHE = char("'")
+
+# An element, or (with `name` "") a run of text.
+class node
+    string name
+    map<string, string> attributes = {}
+    node[] children = []
+    string content = ""
+
+    function is_text returns bool
+        return this.name == ""
+    end
+
+    # An attribute's value, or `default_value` when it is absent.
+    function get(string key, string default_value = "") returns string
+        if key in this.attributes do
+            return this.attributes[key]
+        end
+        return default_value
+    end
+
+    function has(string key) returns bool
+        return key in this.attributes
+    end
+
+    # Sets an attribute and returns this node, for chaining.
+    function set(string key, string value) returns node
+        this.attributes[key] = value
+        return this
+    end
+
+    # Appends a child and returns this node.
+    function add(node child) returns node
+        this.children.push(child)
+        return this
+    end
+
+    # Appends text and returns this node.
+    function add_text(string value) returns node
+        this.children.push(node("", {}, [], value))
+        return this
+    end
+
+    # The child elements (text left out).
+    function element_children returns node[]
+        node[] out = []
+        for c in this.children do
+            if c.name != "" do
+                out.push(c)
+            end
+        end
+        return out
+    end
+
+    # The first child element named `tag`, or null.
+    function child(string tag) returns node?
+        for c in this.children do
+            if c.name == tag do
+                return c
+            end
+        end
+        return null
+    end
+
+    # Every element named `tag` below this one, in document order ("*" for all).
+    function all(string tag) returns node[]
+        node[] out = []
+        this.collect(tag, out)
+        return out
+    end
+
+    private function collect(string tag, node[] out) returns void
+        for c in this.children do
+            if c.name != "" do
+                if tag == "*" or c.name == tag do
+                    out.push(c)
+                end
+                c.collect(tag, out)
+            end
+        end
+    end
+
+    # The text of this node and everything below it.
+    function text returns string
+        if this.name == "" do
+            return this.content
+        end
+        var out = ""
+        for c in this.children do
+            out += c.text()
+        end
+        return out
+    end
+
+    # The XML of this node; `indent` > 0 puts each element on its own line.
+    function encode(int indent = 0) returns string
+        return this.write(indent, 0)
+    end
+
+    private function write(int indent, int depth) returns string
+        if this.name == "" do
+            return escape(this.content)
+        end
+        var pad = ""
+        if indent > 0 do
+            pad = " ".repeat(indent * depth)
+        end
+        var out = pad + "<" + this.name
+        for key, value in this.attributes do
+            out += " " + key + "=\"" + escape(value, true) + "\""
+        end
+        if this.children.length == 0 do
+            return out + "/>"
+        end
+        out += ">"
+        bool elementsOnly = indent > 0
+        for c in this.children do
+            if c.name == "" do
+                elementsOnly = false
+            end
+        end
+        for c in this.children do
+            if elementsOnly do
+                out += "\n" + c.write(indent, depth + 1)
+            else do
+                out += c.write(0, 0)
+            end
+        end
+        if elementsOnly do
+            out += "\n" + pad
+        end
+        return out + "</" + this.name + ">"
+    end
+
+    function to_string returns string
+        return this.encode()
+    end
+end
+
+# A new element.
+function element(string name, map<string, string> attributes = {}) returns node
+    return node(name, attributes)
+end
+
+# A text node.
+function text(string value) returns node
+    return node("", {}, [], value)
+end
+
+# `value` with &, <, and > escaped (and quotes, for attribute values).
+function escape(string value, bool quotes = false) returns string
+    var out = value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    if quotes do
+        out = out.replace("\"", "&quot;").replace("'", "&apos;")
+    end
+    return out
+end
+
+# Decodes entity and character references.
+function unescape(string value) returns string
+    if not value.contains("&") do
+        return value
+    end
+    var out = ""
+    var chars = value.chars()
+    int i = 0
+    while i < chars.length do
+        if chars[i] != '&' do
+            out += chars[i]
+            i += 1
+            continue
+        end
+        int end_at = i + 1
+        while end_at < chars.length and chars[end_at] != ';' and end_at - i < 12 do
+            end_at += 1
+        end
+        if end_at >= chars.length or chars[end_at] != ';' do
+            out += chars[i]
+            i += 1
+            continue
+        end
+        var name = "".join(chars[i + 1..<end_at])
+        var decoded = entity(name)
+        if decoded == null do
+            out += "&" + name + ";"
+        else do
+            out += decoded
+        end
+        i = end_at + 1
+    end
+    return out
+end
+
+private function entity(string name) returns string?
+    if name == "amp" do
+        return "&"
+    else if name == "lt" do
+        return "<"
+    else if name == "gt" do
+        return ">"
+    else if name == "quot" do
+        return "\""
+    else if name == "apos" do
+        return "'"
+    end
+    if name.starts_with("#x") or name.starts_with("#X") do
+        int code = 0
+        for c in name.slice(2).lower().chars() do
+            var digit = "0123456789abcdef".find(string(c))
+            if digit < 0 do
+                return null
+            end
+            code = code * 16 + digit
+        end
+        return string(char(code))
+    end
+    if name.starts_with("#") do
+        try
+            return string(char(int(name.slice(1))))
+        catch CastError e
+            return null
+        end
+    end
+    return null
+end
+
+# Reads a document and returns its root element.
+function parse(string source) returns node
+    var reader = parser(source.chars())
+    return reader.document()
+end
+
+# The parser's state: the characters and the position in them.
+private class parser
+    char[] chars
+    int at = 0
+
+    function fail(string message) returns void
+        int line = 1
+        for i in 0..<this.at do
+            if i < this.chars.length and this.chars[i] == '\n' do
+                line += 1
+            end
+        end
+        throw ValueError("XML line " + string(line) + ": " + message)
+    end
+
+    function starts(string text) returns bool
+        var cs = text.chars()
+        if this.at + cs.length > this.chars.length do
+            return false
+        end
+        for i in 0..<cs.length do
+            if this.chars[this.at + i] != cs[i] do
+                return false
+            end
+        end
+        return true
+    end
+
+    # Moves past `text`, which must come next.
+    function skip_past(string text) returns void
+        while this.at < this.chars.length and not this.starts(text) do
+            this.at += 1
+        end
+        if this.at >= this.chars.length do
+            this.fail("expected '" + text + "'")
+        end
+        this.at += text.length
+    end
+
+    function spaces
+        while this.at < this.chars.length and (this.chars[this.at] == ' ' or this.chars[this.at] == '\n' or
+                                               this.chars[this.at] == '\t' or this.chars[this.at] == '\r') do
+            this.at += 1
+        end
+    end
+
+    # Skips comments, processing instructions, and DOCTYPE declarations.
+    function misc
+        while true do
+            this.spaces()
+            if this.starts("<!--") do
+                this.skip_past("-->")
+            else if this.starts("<?") do
+                this.skip_past("?>")
+            else if this.starts("<!DOCTYPE") or this.starts("<!doctype") do
+                int depth = 0
+                while this.at < this.chars.length do
+                    var c = this.chars[this.at]
+                    this.at += 1
+                    if c == '[' do
+                        depth += 1
+                    else if c == ']' do
+                        depth -= 1
+                    else if c == '>' and depth <= 0 do
+                        break
+                    end
+                end
+            else do
+                return
+            end
+        end
+    end
+
+    function document returns node
+        this.misc()
+        if not this.starts("<") do
+            this.fail("expected the root element")
+        end
+        var root = this.element()
+        this.misc()
+        if this.at < this.chars.length do
+            this.fail("unexpected content after the root element")
+        end
+        return root
+    end
+
+    function name returns string
+        var start = this.at
+        while this.at < this.chars.length do
+            var c = this.chars[this.at]
+            if c == ' ' or c == '\n' or c == '\t' or c == '\r' or c == '/' or c == '>' or c == '=' or
+               c == '<' or c == '"' or c == APOSTROPHE do
+                break
+            end
+            this.at += 1
+        end
+        if this.at == start do
+            this.fail("expected a name")
+        end
+        return "".join(this.chars[start..<this.at])
+    end
+
+    function element returns node
+        this.at += 1 # <
+        var result = node(this.name())
+        while true do
+            this.spaces()
+            if this.at >= this.chars.length do
+                this.fail("unterminated tag <" + result.name + ">")
+            end
+            if this.starts("/>") do
+                this.at += 2
+                return result
+            end
+            if this.chars[this.at] == '>' do
+                this.at += 1
+                break
+            end
+            var key = this.name()
+            this.spaces()
+            if this.at >= this.chars.length or this.chars[this.at] != '=' do
+                this.fail("attribute " + key + " needs a value")
+            end
+            this.at += 1
+            this.spaces()
+            if this.at >= this.chars.length do
+                this.fail("attribute " + key + " needs a value")
+            end
+            var quote = this.chars[this.at]
+            if quote != '"' and quote != APOSTROPHE do
+                this.fail("attribute " + key + " needs a quoted value")
+            end
+            this.at += 1
+            var start = this.at
+            while this.at < this.chars.length and this.chars[this.at] != quote do
+                this.at += 1
+            end
+            if this.at >= this.chars.length do
+                this.fail("unterminated attribute " + key)
+            end
+            result.attributes[key] = unescape("".join(this.chars[start..<this.at]))
+            this.at += 1
+        end
+        # Content up to the closing tag.
+        var buffer = ""
+        while true do
+            if this.at >= this.chars.length do
+                this.fail("missing </" + result.name + ">")
+            end
+            if this.starts("</") do
+                if buffer.trim() != "" do
+                    result.children.push(node("", {}, [], unescape(buffer)))
+                end
+                this.at += 2
+                var closing = this.name()
+                if closing != result.name do
+                    this.fail("</" + closing + "> closes <" + result.name + ">")
+                end
+                this.spaces()
+                if this.at >= this.chars.length or this.chars[this.at] != '>' do
+                    this.fail("expected '>' after </" + closing)
+                end
+                this.at += 1
+                return result
+            end
+            if this.starts("<!--") do
+                this.skip_past("-->")
+            else if this.starts("<![CDATA[") do
+                this.at += 9
+                var start = this.at
+                this.skip_past("]]>")
+                if buffer.trim() != "" do
+                    result.children.push(node("", {}, [], unescape(buffer)))
+                    buffer = ""
+                end
+                result.children.push(node("", {}, [], "".join(this.chars[start..<this.at - 3])))
+            else if this.starts("<?") do
+                this.skip_past("?>")
+            else if this.chars[this.at] == '<' do
+                if buffer.trim() != "" do
+                    result.children.push(node("", {}, [], unescape(buffer)))
+                    buffer = ""
+                end
+                result.children.push(this.element())
+            else do
+                var start = this.at
+                while this.at < this.chars.length and this.chars[this.at] != '<' do
+                    this.at += 1
+                end
+                buffer += "".join(this.chars[start..<this.at])
+            end
+        end
+        return result
+    end
+end

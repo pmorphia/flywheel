@@ -7,11 +7,19 @@
 #include <fstream>
 #include <functional>
 #include <optional>
+#include <regex>
 #include <set>
 #include <iostream>
 #include <memory>
 #include <sstream>
 #include <variant>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#else
+#include <poll.h>
+#endif
 
 namespace fw {
 namespace {
@@ -227,6 +235,14 @@ struct Symbol {
     std::string signature;              // the declaration's source line
     std::string file;
 };
+// A completion item. `from` (a 1-based byte column on the cursor's line, 0 for the word at the
+// cursor) is where the replaced text starts; `edit` is text inserted at the start of `editLine`
+// (0-based), such as an import the item needs.
+struct Completion {
+    std::string label, kind, detail, documentation, insert, sort = "5", edit;
+    int editLine = 0, from = 0;
+    bool snippet = false, retrigger = false;
+};
 struct Scope {
     int line = 0;          // where the function or method starts
     std::string owner;     // class of a method
@@ -242,6 +258,8 @@ struct FileIndex {
     std::map<std::string, std::string> imports; // alias -> module name
     std::set<std::string> wildcards, privateNames;
     bool parsed = false;
+    std::filesystem::file_time_type modified{}; // of a file read from disk
+    std::vector<Span> bareCalls;                // calls written without parentheses
 };
 std::string trimmed(const std::string &line) {
     auto a = line.find_first_not_of(" \t");
@@ -295,6 +313,7 @@ std::vector<Token> navigationTokens(const std::string &text) {
 class Navigator {
     std::map<std::string, std::string> overlay; // canonical path -> open document text
     std::map<std::string, FileIndex> files;
+    std::map<std::string, FileIndex> stale; // the last index with declarations, per open file
     std::string canonicalPath(const std::string &path) {
         if (path.rfind("/<flywheel>/", 0) == 0)
             return path;
@@ -368,8 +387,13 @@ class Navigator {
 
   public:
     void open(const std::string &path, const std::string &text) {
-        overlay[canonicalPath(path)] = text;
-        files.erase(canonicalPath(path));
+        auto key = canonicalPath(path);
+        overlay[key] = text;
+        if (auto it = files.find(key); it != files.end()) {
+            if (!it->second.globals.empty() || !it->second.scopes.empty())
+                stale[key] = std::move(it->second);
+            files.erase(it);
+        }
     }
     void close(const std::string &path) {
         overlay.erase(canonicalPath(path));
@@ -378,8 +402,14 @@ class Navigator {
     FileIndex *index(const std::string &rawPath) {
         auto path = canonicalPath(rawPath);
         auto existing = files.find(path);
-        if (existing != files.end())
-            return existing->second.parsed ? &existing->second : nullptr;
+        if (existing != files.end()) {
+            // A file read from disk is read again when it has changed since.
+            std::error_code ec;
+            if (overlay.count(path) || path.rfind("/<flywheel>/", 0) == 0 ||
+                std::filesystem::last_write_time(path, ec) == existing->second.modified || ec)
+                return existing->second.parsed ? &existing->second : nullptr;
+            files.erase(existing);
+        }
         auto &f = files[path];
         f.path = path;
         if (auto it = overlay.find(path); it != overlay.end())
@@ -393,6 +423,8 @@ class Navigator {
             std::ifstream in(path, std::ios::binary);
             if (!in)
                 return nullptr;
+            std::error_code ec;
+            f.modified = std::filesystem::last_write_time(path, ec);
             std::stringstream buffer;
             buffer << in.rdbuf();
             f.text = buffer.str();
@@ -402,15 +434,50 @@ class Navigator {
         while (std::getline(lines, line))
             f.lines.push_back(line);
         f.tokens = navigationTokens(f.text);
+        // A document being edited often does not parse: blank the line of each error (up to a
+        // few) and parse again, so that completion and navigation see the rest of the file.
         Program program;
-        try {
-            program = Parser(lex(f.text)).parse();
-        } catch (const Error &) {
-            // Keep the tokens so that text-based navigation still works while editing.
+        bool parsed = false;
+        auto text = f.text;
+        for (int attempt = 0; attempt < 6 && !parsed; ++attempt) {
+            try {
+                program = Parser(lex(text)).parse();
+                parsed = true;
+            } catch (const Error &e) {
+                int line = e.loc.line;
+                if (line < 1)
+                    break;
+                size_t at = 0;
+                for (int n = 1; n < line && at != std::string::npos; ++n)
+                    at = text.find('\n', at) == std::string::npos ? std::string::npos : text.find('\n', at) + 1;
+                if (at == std::string::npos || at >= text.size())
+                    break;
+                auto stop = text.find('\n', at);
+                auto content = text.substr(at, stop == std::string::npos ? std::string::npos : stop - at);
+                if (trimmed(content).empty())
+                    break;
+                // An opening line (`if x do`, `function f`) keeps its block balanced as `do`.
+                auto first = trimmed(content);
+                bool opens = std::regex_search(first, std::regex(R"(^(\w+\s+)*(function|class|struct|interface|enum|if|unless|while|for|match|try|constructor)\b|\bdo\s*$)"));
+                text.replace(at, content.size(), opens ? "if true do" : "");
+            }
+        }
+        if (!parsed) {
+            // Keep the tokens so that text-based navigation still works while editing, and the
+            // declarations of the last version that parsed.
             f.parsed = true;
+            if (auto old = stale.find(path); old != stale.end()) {
+                f.globals = old->second.globals;
+                f.members = old->second.members;
+                f.scopes = old->second.scopes;
+                f.imports = old->second.imports;
+                f.wildcards = old->second.wildcards;
+                f.privateNames = old->second.privateNames;
+            }
             return &f;
         }
         f.parsed = true;
+        f.bareCalls = program.bareCalls;
         f.imports = program.imports;
         f.wildcards = program.wildcards;
         f.privateNames = program.privateNames;
@@ -623,93 +690,583 @@ class Navigator {
             out += l + "\n";
         return out;
     }
-    // Names visible at a position, for completion: (label, kind).
-    std::vector<std::pair<std::string, std::string>> completions(const std::string &path, int line,
-                                                                 int column) {
-        std::vector<std::pair<std::string, std::string>> out;
+    // Names visible at a position, for completion. The text before the cursor picks the kind of
+    // suggestion: modules after `import`, files in path strings, tags after `<`, members after
+    // `.` (typed by the receiver's declaration where it can be read), and otherwise the locals,
+    // globals, keywords, built-ins, modules that are not imported yet (with an import edit), and
+    // whole-line templates such as `__page__` and `__window__`.
+    std::vector<Completion> completions(const std::string &path, int line, int column) {
+        std::vector<Completion> out;
         auto f = index(path);
         if (!f)
             return out;
-        // The text before the cursor decides between member and plain completion.
-        std::string prefix = line >= 1 && line <= static_cast<int>(f->lines.size())
-                                 ? f->lines[line - 1].substr(0, std::max(0, column - 1))
-                                 : "";
+        std::string text = line >= 1 && line <= static_cast<int>(f->lines.size()) ? f->lines[line - 1] : "";
+        if (!text.empty() && text.back() == '\r')
+            text.pop_back();
+        std::string prefix = text.substr(0, std::min(text.size(), static_cast<size_t>(std::max(0, column - 1))));
+        auto word = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || static_cast<unsigned char>(c) >= 0x80; };
         size_t end = prefix.size();
-        while (end > 0 && (std::isalnum(static_cast<unsigned char>(prefix[end - 1])) || prefix[end - 1] == '_'))
+        while (end > 0 && word(prefix[end - 1]))
             --end;
         auto before = prefix.substr(0, end);
+        auto add = [&](std::vector<Completion> &list, std::string label, std::string kind,
+                       std::string detail = "", std::string sort = "5") {
+            Completion c;
+            c.label = std::move(label);
+            c.kind = std::move(kind);
+            c.detail = detail.empty() ? c.kind : std::move(detail);
+            c.sort = std::move(sort);
+            list.push_back(std::move(c));
+            return &list.back();
+        };
+        // Comments and strings: nothing, except file paths in strings that name files.
+        char quote = 0;
+        size_t quoteAt = 0;
+        bool comment = false;
+        for (size_t i = 0; i < prefix.size(); ++i) {
+            char c = prefix[i];
+            if (quote) {
+                if (c == '\\')
+                    ++i;
+                else if (c == quote)
+                    quote = 0;
+            } else if (c == '"' || c == '\'') {
+                quote = c;
+                quoteAt = i;
+            } else if (c == '#') {
+                comment = true;
+                break;
+            }
+        }
+        if (comment)
+            return out;
+        auto stripped = trimmed(prefix);
+        if (quote) {
+            auto inside = prefix.substr(quoteAt + 1);
+            auto lead = trimmed(prefix.substr(0, quoteAt));
+            static const std::regex pathCall(
+                R"((^|\W)(import|fs\.\w+|io\.open|flywheel\.\w+|sqlite\.open|json\.(load|parse_file)|csv\.\w+|toml\.\w+|yaml\.\w+|xml\.\w+|markdown\.\w+|web\.static|\w+\.load|open|read|load)\s*\(?\s*(\w+\s*,\s*)?$)");
+            bool pathy = std::regex_search(lead, pathCall) || inside.rfind("./", 0) == 0 ||
+                         inside.rfind("../", 0) == 0 || inside.rfind("/", 0) == 0 ||
+                         inside.find('/') != std::string::npos;
+            if (pathy && inside.find('{') == std::string::npos)
+                pathCompletions(*f, inside, static_cast<int>(prefix.size() - inside.size() + inside.rfind('/') + 1 + 1), out,
+                      lead.rfind("import", 0) == 0);
+            return out;
+        }
+        // `import name`, `import package.module`, `from` lists.
+        static const std::regex importLine(R"(^\s*(public\s+)?import\s+(.*)$)");
+        std::smatch m;
+        if (std::regex_match(prefix, m, importLine)) {
+            auto list = m[2].str();
+            auto start = list.find_last_of(", ");
+            auto partial = start == std::string::npos ? list : list.substr(start + 1);
+            if (partial.find(' ') == std::string::npos && (list.find(" as ") == std::string::npos ||
+                                                          start != std::string::npos))
+                modules(*f, partial, static_cast<int>(prefix.size() - partial.size() + partial.rfind('.') + 1 + 1), out);
+            return out;
+        }
+        // Markup tags: `<di`, `<html.`, `</`.
+        static const std::regex tagOpen(R"((^|[\s=(,\[{>])<(/?)([A-Za-z_][\w.:-]*)?$)");
+        if (std::regex_search(prefix, m, tagOpen)) {
+            tags(*f, prefix, m[2].length() > 0, m[3].str(), line, static_cast<int>(prefix.size() - m[3].length() + 1), out);
+            return out;
+        }
         if (!before.empty() && before.back() == '.') {
-            size_t start = before.size() - 1;
-            while (start > 0 && (std::isalnum(static_cast<unsigned char>(before[start - 1])) || before[start - 1] == '_'))
-                --start;
-            auto receiver = before.substr(start, before.size() - 1 - start);
-            if (receiver == "this") {
-                // `this.`: the members of the enclosing class
-                if (auto scope = scopeAt(*f, line); scope && !scope->owner.empty()) {
-                    for (auto &m : f->members[scope->owner])
-                        out.push_back({m.name, m.kind});
-                    return out;
-                }
-            }
-            if (f->imports.count(receiver)) {
-                auto module = f->imports.at(receiver);
-                if (auto other = index(modulePath(*f, module))) {
-                    for (auto &g : other->globals)
-                        if (g.kind != "import" && !other->privateNames.count(g.name))
-                            out.push_back({g.name, g.kind});
-                } else
-                    for (auto &name : nativeMembers(module))
-                        out.push_back({name, "function"});
-                return out;
-            }
-            if (f->members.count(receiver)) {
-                for (auto &m : f->members.at(receiver))
-                    out.push_back({m.name, m.kind});
-                return out;
-            }
-            std::set<std::string> seen;
-            for (auto &[type, list] : f->members)
-                for (auto &m : list)
-                    if (m.kind != "member" && seen.insert(m.name).second)
-                        out.push_back({m.name, m.kind});
-            for (auto name : {"length", "push", "pop", "map", "filter", "reduce", "contains",
-                              "split", "join", "keys", "values", "upper", "lower", "trim",
-                              "replace", "starts_with", "ends_with", "find", "slice", "sort",
-                              "freeze", "is_frozen"})
-                if (seen.insert(name).second)
-                    out.push_back({name, "method"});
+            members(*f, before.substr(0, before.size() - 1), line, column, out);
             return out;
         }
         auto scope = scopeAt(*f, line);
         std::set<std::string> seen;
         if (scope)
-            for (auto &l : scope->locals)
-                if (l.line <= line && seen.insert(l.name).second)
-                    out.push_back({l.name, l.kind});
-        for (auto &g : f->globals)
-            if (seen.insert(g.name).second)
-                out.push_back({g.name, g.kind});
+            for (auto it = scope->locals.rbegin(); it != scope->locals.rend(); ++it)
+                if ((it->line < line || (it->line == line && it->column < column - static_cast<int>(prefix.size() - end))) &&
+                    seen.insert(it->name).second)
+                    add(out, it->name, it->kind, it->signature, it->kind == "parameter" ? "0" : "0");
+        for (auto &g : f->globals) {
+            if (g.kind == "import") {
+                if (seen.insert(g.name).second)
+                    add(out, g.name, "module", "import " + f->imports[g.name], "2");
+                continue;
+            }
+            // Top-level variables are visible after their declaration, functions everywhere.
+            if ((g.kind == "variable" || g.kind == "constant") && !scope && g.line >= line)
+                continue;
+            if (seen.insert(g.name).second) {
+                auto c = add(out, g.name, g.kind, g.signature, "1");
+                c->documentation = documentation(g);
+            }
+        }
+        // Public names of `import module.*`.
+        for (auto &alias : f->wildcards)
+            if (f->imports.count(alias))
+                if (auto other = index(modulePath(*f, f->imports.at(alias))))
+                    for (auto &g : other->globals)
+                        if (g.kind != "import" && !other->privateNames.count(g.name) && seen.insert(g.name).second)
+                            add(out, g.name, g.kind, g.signature + "  (" + f->imports.at(alias) + ")", "2");
+        for (auto name : {"print", "input", "len", "typeof", "string", "int", "double", "float",
+                          "bool", "char", "assert", "range"})
+            if (seen.insert(name).second)
+                add(out, name, "function", "built-in", "3");
         for (auto keyword : {"function", "class", "struct", "interface", "enum", "var", "const", "if",
                              "unless", "else", "end", "while", "for", "in", "do", "return",
                              "match", "case", "try", "catch", "finally", "throw", "defer",
                              "import", "public", "private", "protected", "static", "readonly",
                              "constructor", "destructor", "this", "super", "spawn", "true",
-                             "false", "null",
-                             "and", "or", "not", "otherwise", "print", "returns", "break", "continue",
-                             "assert", "which", "when", "run", "reactive", "computed", "with",
+                             "false", "null", "component", "returns", "extends", "implements",
+                             "and", "or", "not", "otherwise", "break", "continue", "is", "as",
+                             "which", "when", "run", "reactive", "computed", "with", "then",
                              "error", "unitns", "unit", "unitconv"})
             if (seen.insert(keyword).second)
-                out.push_back({keyword, "keyword"});
+                add(out, keyword, "keyword", "keyword", "4");
         // Built-in names (Compiler::builtinName in compiler.cpp).
         for (auto name : {"__file__", "__dir__", "__line__", "__args__", "__version__",
                           "__flywheel__", "__impl__", "__os__", "__arch__"})
             if (seen.insert(name).second)
-                out.push_back({name, "constant"});
+                add(out, name, "constant", "built-in name", "4");
         // The built-in types of the prelude (stdlib/fw/_prelude.fw).
         for (auto name : {"vector2", "vector3", "vector4", "slice"})
             if (seen.insert(name).second)
-                out.push_back({name, "class"});
+                add(out, name, "class", "built-in type", "3");
+        // Modules that are not imported yet: accepting one adds its import.
+        auto importEdit = [&](const std::string &module) {
+            int at = 0;
+            for (auto &g : f->globals)
+                if (g.kind == "import")
+                    at = std::max(at, g.line);
+            return std::make_pair(at, "import " + module + "\n");
+        };
+        std::set<std::string> imported;
+        for (auto &[alias, module] : f->imports)
+            imported.insert(module);
+        for (auto &module : moduleNames())
+            if (!imported.count(module) && seen.insert(module).second) {
+                auto c = add(out, module, "module", "import " + module + " (adds the import)", "6");
+                std::tie(c->editLine, c->edit) = importEdit(module);
+            }
+        // Whole-line templates, at the start of a statement.
+        if (trimmed(before).empty()) {
+            auto has = [&](const std::string &module, bool wildcard) {
+                for (auto &[alias, name] : f->imports)
+                    if (name == module && (!wildcard || f->wildcards.count(alias)))
+                        return true;
+                return false;
+            };
+            struct Template {
+                const char *label, *detail, *body, *module;
+                bool wildcard;
+            };
+            static const Template templates[] = {
+                {"__page__", "an HTML page (adds import html.*)",
+                 "<html>\n    <head>\n        <title>${1:Title}</title>\n    </head>\n    <body>\n        $0\n    </body>\n</html>",
+                 "html", true},
+                {"__window__", "a desktop window (adds import desktop)",
+                 "var ${1:window} = desktop.window(${2:\"${3:Flywheel}\"})\n${1:window}.load <>\n    $0\n</>\n${1:window}.run",
+                 "desktop", false},
+                {"__server__", "a web server (adds import web and html.*)",
+                 "function ${1:home} returns element\n    return <h1>${2:Hello}</h1>\nend\nprint web.serve(\"/\", ${1:home}, ${3:8080})\nweb.wait\n$0",
+                 "web", false},
+                {"__main__", "a main function and its call",
+                 "function main returns void\n    $0\nend\nmain", "", false},
+                {"__class__", "a class with a constructor",
+                 "class ${1:Name}\n    ${2:int} ${3:value}\n    constructor(${2:int} ${3:value})\n        this.${3:value} = ${3:value}\n    end\n    $0\nend",
+                 "", false},
+                {"__test__", "a test function (adds import testing)",
+                 "function test_${1:name} returns void\n    testing.assert_equal(${2:actual}, ${3:expected})\nend$0",
+                 "testing", false},
+                {"__cli__", "a command-line program (adds import cli)",
+                 "var app = cli.app(\"${1:name}\", \"${2:what it does}\")\napp.flag(\"verbose\", \"v\", \"print more\")\nvar options = app.parse()\n$0",
+                 "cli", false},
+                {"__try__", "try / catch / finally",
+                 "try\n    $1\ncatch ${2:Error} ${3:e}\n    print ${3:e}\nfinally\n    $0\nend", "", false},
+                {"__for__", "a for loop over a range",
+                 "for ${1:i} in ${2:0}..<${3:10} do\n    $0\nend", "", false},
+                {"__match__", "a match statement",
+                 "match ${1:value}\n    case ${2:pattern} do\n        $3\n    else do\n        $0\nend", "", false},
+            };
+            auto indent = prefix.substr(0, prefix.find_first_not_of(" \t") == std::string::npos ? prefix.size() : prefix.find_first_not_of(" \t"));
+            for (auto &t : templates) {
+                std::string body = t.body;
+                for (size_t p = 0; (p = body.find('\n', p)) != std::string::npos; p += 1 + indent.size())
+                    body.insert(p + 1, indent);
+                auto c = add(out, t.label, "snippet", t.detail, "7");
+                c->insert = body;
+                c->snippet = true;
+                c->documentation = "```flywheel\n" + std::regex_replace(std::string(t.body), std::regex(R"(\$\{\d+:([^}]*)\}|\$\d)"), "$1") + "\n```";
+                if (*t.module && !has(t.module, t.wildcard)) {
+                    std::string imports = std::string("import ") + t.module + (t.wildcard ? ".*" : "") + "\n";
+                    if (std::string(t.label) == "__server__" && !has("html", true))
+                        imports += "import html.*\n";
+                    std::tie(c->editLine, c->edit) = importEdit("");
+                    c->edit = imports;
+                }
+            }
+        }
         return out;
+    }
+    // Every module name an import can use without a path: native and library modules.
+    static const std::vector<std::string> &moduleNames() {
+        static const std::vector<std::string> names = [] {
+            std::set<std::string> all = {"collections", "compress", "crypto", "desktop", "encoding",
+                                         "flywheel", "fs", "gc", "hot", "html", "io", "json", "math",
+                                         "net", "os", "regex", "sqlite", "svg", "testing", "thread",
+                                         "time", "toml", "uuid", "web", "yaml", "ffi"};
+            for (auto &[name, source] : libraryModules())
+                if (!name.empty() && name[0] != '_')
+                    all.insert(name);
+            return std::vector<std::string>(all.begin(), all.end());
+        }();
+        return names;
+    }
+    // Module completions after `import`: `partial` is the dotted name typed so far.
+    void modules(FileIndex &f, const std::string &partial, int from, std::vector<Completion> &out) {
+        auto dot = partial.rfind('.');
+        auto head = dot == std::string::npos ? std::string() : partial.substr(0, dot);
+        std::set<std::string> seen;
+        auto item = [&](const std::string &label, const std::string &kind, const std::string &detail,
+                        const std::string &sort) {
+            if (label.empty() || !seen.insert(label).second)
+                return;
+            Completion c;
+            c.label = label;
+            c.kind = kind;
+            c.detail = detail;
+            c.sort = sort;
+            c.from = from;
+            out.push_back(c);
+        };
+        auto identifier = [](const std::string &s) {
+            if (s.empty() || std::isdigit(static_cast<unsigned char>(s[0])))
+                return false;
+            for (unsigned char c : s)
+                if (!(std::isalnum(c) || c == '_' || c >= 0x80))
+                    return false;
+            return true;
+        };
+        auto listDirectory = [&](const std::filesystem::path &directory, const std::string &sort) {
+            std::error_code ec;
+            for (auto it = std::filesystem::directory_iterator(directory, ec);
+                 !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
+                auto name = it->path().filename().string();
+                if (name.empty() || name[0] == '.')
+                    continue;
+                if (it->is_directory(ec)) {
+                    if (identifier(name))
+                        item(name, "folder", "folder", sort);
+                } else {
+                    auto extension = it->path().extension().string();
+                    auto stem = it->path().stem().string();
+                    if ((extension == ".fw" || extension == ".fly") && identifier(stem) &&
+                        canonicalPath(it->path().string()) != f.path)
+                        item(stem, "file", "module " + it->path().filename().string(), sort);
+                }
+            }
+        };
+        auto directory = std::filesystem::path(f.path).parent_path();
+        std::map<std::string, std::string> packages;
+        try {
+            packages = packageRoots(f.path);
+        } catch (const std::exception &) {
+        }
+        if (head.empty()) {
+            listDirectory(directory, "0");
+            for (auto &[name, root] : packages)
+                item(name, "module", "package " + root, "1");
+            for (auto &module : moduleNames())
+                item(module, "module", libraryModules().count(module) ? "library module" : "native module", "2");
+            return;
+        }
+        auto relative = head;
+        std::replace(relative.begin(), relative.end(), '.', '/');
+        listDirectory(directory / relative, "0");
+        auto top = head.substr(0, head.find('.'));
+        if (packages.count(top))
+            listDirectory(std::filesystem::path(packages.at(top)) /
+                              (head.size() > top.size() ? relative.substr(top.size() + 1) : ""),
+                          "1");
+        if (head == "html" || head == "svg")
+            item("*", "keyword", "every " + head + " tag", "0");
+        else
+            item("*", "keyword", "every public name of " + head, "3");
+    }
+    // File and folder completions inside a string, relative to the document's folder.
+    void pathCompletions(FileIndex &f, const std::string &inside, int from, std::vector<Completion> &out, bool sources) {
+        auto slash = inside.rfind('/');
+        auto folder = slash == std::string::npos ? std::string() : inside.substr(0, slash + 1);
+        std::filesystem::path base = std::filesystem::path(f.path).parent_path();
+        std::filesystem::path directory = !folder.empty() && folder[0] == '/' ? std::filesystem::path(folder)
+                                          : folder.rfind("~/", 0) == 0 && std::getenv("HOME")
+                                              ? std::filesystem::path(std::getenv("HOME")) / folder.substr(2)
+                                              : base / folder;
+        std::error_code ec;
+        size_t count = 0;
+        for (auto it = std::filesystem::directory_iterator(directory, ec);
+             !ec && it != std::filesystem::directory_iterator() && count < 500; it.increment(ec), ++count) {
+            auto name = it->path().filename().string();
+            bool hidden = !name.empty() && name[0] == '.';
+            auto typed = slash == std::string::npos ? inside : inside.substr(slash + 1);
+            if (hidden && (typed.empty() || typed[0] != '.'))
+                continue;
+            bool isDirectory = it->is_directory(ec);
+            auto extension = it->path().extension().string();
+            Completion c;
+            c.label = name + (isDirectory ? "/" : "");
+            c.kind = isDirectory ? "folder" : "file";
+            c.detail = isDirectory ? "folder" : "file";
+            c.sort = isDirectory ? "1" : sources && (extension == ".fw" || extension == ".fly") ? "0" : "2";
+            c.from = from;
+            if (isDirectory)
+                c.retrigger = true;
+            out.push_back(c);
+        }
+    }
+    // Tag completions after `<` (or `</`), with `typed` the name so far.
+    void tags(FileIndex &f, const std::string &prefix, bool closing, const std::string &typed, int line,
+              int from, std::vector<Completion> &out) {
+        auto item = [&](const std::string &label, const std::string &detail, const std::string &sort,
+                        const std::string &insert = "") {
+            Completion c;
+            c.label = label;
+            c.kind = "tag";
+            c.detail = detail;
+            c.sort = sort;
+            c.from = from;
+            c.insert = insert;
+            out.push_back(c);
+        };
+        if (closing) {
+            // The innermost element still open above the cursor.
+            std::vector<std::string> open;
+            static const std::regex tag(R"(<(/?)([A-Za-z_][\w.:-]*)?([^<>]*?)(/?)>)");
+            std::string text;
+            for (int n = 1; n < line && n <= static_cast<int>(f.lines.size()); ++n)
+                text += f.lines[n - 1] + "\n";
+            text += prefix.substr(0, prefix.size() - typed.size() - 2);
+            for (std::sregex_iterator it(text.begin(), text.end(), tag), last; it != last; ++it) {
+                auto name = (*it)[2].str();
+                static const std::set<std::string> voids = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"};
+                auto bare = name.rfind("html.", 0) == 0 ? name.substr(5) : name;
+                if ((*it)[4].length() || voids.count(bare) || name.rfind("vector", 0) == 0)
+                    continue;
+                if ((*it)[1].length()) {
+                    auto found = std::find(open.rbegin(), open.rend(), name);
+                    if (found != open.rend())
+                        open.erase(std::next(found).base(), open.end());
+                } else
+                    open.push_back(name);
+            }
+            if (!open.empty())
+                item(open.back(), "closes <" + open.back() + ">", "0", open.back() + ">");
+            return;
+        }
+        static const std::vector<std::string> htmlTags = {
+            "a", "abbr", "address", "article", "aside", "audio", "b", "blockquote", "body", "br",
+            "button", "canvas", "caption", "code", "col", "data", "datalist", "dd", "details",
+            "dialog", "div", "dl", "dt", "em", "fieldset", "figcaption", "figure", "footer", "form",
+            "h1", "h2", "h3", "h4", "h5", "h6", "head", "header", "hr", "html", "i", "iframe",
+            "img", "input", "kbd", "label", "legend", "li", "link", "main", "mark", "menu", "meta",
+            "meter", "nav", "noscript", "ol", "optgroup", "option", "output", "p", "picture", "pre",
+            "progress", "q", "s", "samp", "script", "section", "select", "slot", "small", "source",
+            "span", "strong", "style", "sub", "summary", "sup", "table", "tbody", "td", "template",
+            "textarea", "tfoot", "th", "thead", "time", "title", "tr", "u", "ul", "var", "video"};
+        static const std::vector<std::string> svgTags = {
+            "svg", "g", "path", "circle", "ellipse", "line", "polyline", "polygon", "rect", "text",
+            "tspan", "defs", "use", "symbol", "linearGradient", "radialGradient", "stop",
+            "clipPath", "mask", "pattern", "image", "title", "marker"};
+        for (auto &[alias, module] : f.imports) {
+            if (module != "html" && module != "svg") {
+                if (auto other = index(modulePath(f, module)))
+                    for (auto &g : other->globals)
+                        if (g.kind == "component" && !other->privateNames.count(g.name))
+                            item(f.wildcards.count(alias) ? g.name : alias + "." + g.name,
+                                 "component from " + module, "0");
+                continue;
+            }
+            auto &set = module == "html" ? htmlTags : svgTags;
+            for (auto &t : set)
+                item(f.wildcards.count(alias) ? t : alias + "." + t, module + " tag", "1");
+        }
+        for (auto &g : f.globals)
+            if (g.kind == "component")
+                item(g.name, "component", "0");
+        for (auto name : {"vector2", "vector3", "vector4"})
+            item(name, "vector", "2");
+    }
+    // Member completions after `receiver.`.
+    void members(FileIndex &f, const std::string &before, int line, int column, std::vector<Completion> &out) {
+        std::set<std::string> seen;
+        auto item = [&](const std::string &label, const std::string &kind, const std::string &detail,
+                        const std::string &sort = "1") {
+            if (!seen.insert(label).second)
+                return;
+            Completion c;
+            c.label = label;
+            c.kind = kind;
+            c.detail = detail;
+            c.sort = sort;
+            out.push_back(c);
+        };
+        size_t start = before.size();
+        auto word = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || static_cast<unsigned char>(c) >= 0x80; };
+        while (start > 0 && word(before[start - 1]))
+            --start;
+        auto receiver = before.substr(start);
+        bool chained = start > 0 && before[start - 1] == '.';
+        auto classMembers = [&](const std::string &type, bool statics) {
+            // A class or enum of this file, or `module.Type` of an imported module.
+            FileIndex *owner = &f;
+            auto name = type;
+            if (auto dot = type.find('.'); dot != std::string::npos && f.imports.count(type.substr(0, dot))) {
+                owner = index(modulePath(f, f.imports.at(type.substr(0, dot))));
+                name = type.substr(dot + 1);
+            }
+            if (!owner || !owner->members.count(name)) {
+                for (auto &[alias, module] : f.imports)
+                    if (f.wildcards.count(alias))
+                        if (auto other = index(modulePath(f, module)); other && other->members.count(name)) {
+                            owner = other;
+                            break;
+                        }
+                if (!owner || !owner->members.count(name))
+                    return false;
+            }
+            for (auto &m : owner->members.at(name))
+                if (statics == (m.kind == "member") || !statics)
+                    item(m.name, m.kind, m.signature, m.kind == "field" ? "0" : "1");
+            return true;
+        };
+        auto builtin = [&](const std::string &type) {
+            static const std::map<std::string, std::vector<std::string>> table = {
+                {"string", {"length", "upper", "lower", "trim", "trim_start", "trim_end", "split",
+                            "lines", "chars", "find", "find_last", "contains", "starts_with",
+                            "ends_with", "count", "replace", "pad_start", "pad_end", "reverse",
+                            "repeat", "is_empty", "slice", "join"}},
+                {"array", {"length", "push", "pop", "insert", "remove_at", "remove", "clear",
+                           "extend", "sort", "reverse", "slice", "index_of", "contains", "copy",
+                           "join", "map", "filter", "reduce", "any", "all", "each", "freeze",
+                           "is_frozen"}},
+                {"map", {"length", "keys", "values", "remove", "clear", "freeze", "is_frozen"}},
+                {"element", {"render", "query", "query_all", "children", "text_content",
+                             "inner_html", "outer_html", "get_attribute", "set_attribute",
+                             "has_attribute", "append", "remove", "closest", "matches"}},
+                {"desktop.window", {"load", "run", "bind", "eval", "on_frame", "close", "title"}},
+                {"number", {"abs", "to_string"}}};
+            if (auto it = table.find(type); it != table.end()) {
+                for (auto &name : it->second)
+                    item(name, name == "length" || name == "title" ? "field" : "method", type, "1");
+                return true;
+            }
+            return false;
+        };
+        if (!chained && receiver == "this") {
+            if (auto scope = scopeAt(f, line); scope && !scope->owner.empty() && classMembers(scope->owner, false))
+                return;
+        }
+        if (!chained && f.imports.count(receiver)) {
+            auto module = f.imports.at(receiver);
+            if (auto other = index(modulePath(f, module))) {
+                for (auto &g : other->globals)
+                    if (g.kind != "import" && !other->privateNames.count(g.name))
+                        item(g.name, g.kind, g.signature, "1");
+            } else {
+                for (auto &name : nativeMembers(module))
+                    item(name, std::isupper(static_cast<unsigned char>(name[0])) ? "constant" : "function",
+                         module + "." + name, "1");
+                if (module == "html" || module == "svg")
+                    item("*", "keyword", "tags", "9");
+            }
+            return;
+        }
+        if (!chained && f.members.count(receiver) && classMembers(receiver, true))
+            return;
+        // A literal or a variable with a declaration we can read.
+        std::string type;
+        auto tail = trimmed(before.substr(0, start));
+        if (receiver.empty() && !tail.empty())
+            type = tail.back() == '"' || tail.back() == '\'' ? "string" : tail.back() == ']' ? "array" : tail.back() == '}' ? "map" : "";
+        if (!chained && !receiver.empty() && type.empty())
+            type = typeOf(f, receiver, line, column);
+        if (!type.empty() && (classMembers(type, false) || builtin(type)))
+            return;
+        for (auto &[t, list] : f.members)
+            for (auto &m : list)
+                if (m.kind != "member")
+                    item(m.name, m.kind, m.signature, "1");
+        for (auto type : {"string", "array", "map"})
+            builtin(type);
+    }
+    // The declared or evident type of a variable visible at (line, column): a class name
+    // (`Point`, `geo.Point`), `string`, `array`, `map`, `element`, `desktop.window`, or "".
+    std::string typeOf(FileIndex &f, const std::string &name, int line, int column) {
+        const Symbol *found = nullptr;
+        if (auto scope = scopeAt(f, line))
+            for (auto &l : scope->locals)
+                if (l.name == name && (l.line < line || (l.line == line && l.column < column)))
+                    if (!found || l.line >= found->line)
+                        found = &l;
+        if (!found)
+            for (auto &g : f.globals)
+                if (g.name == name && (g.kind == "variable" || g.kind == "constant"))
+                    found = &g;
+        if (!found)
+            return "";
+        auto text = found->signature;
+        std::smatch m;
+        auto typeName = [&](std::string t) -> std::string {
+            while (!t.empty() && t.back() == '?')
+                t.pop_back();
+            if (t.size() > 2 && t.compare(t.size() - 2, 2, "[]") == 0)
+                return "array";
+            if (t.rfind("map<", 0) == 0 || t.rfind("set<", 0) == 0)
+                return "map";
+            if (t.rfind("array<", 0) == 0)
+                return "array";
+            if (t == "fragment")
+                return "element";
+            return t;
+        };
+        // `Type name` (a declaration or a parameter), then `var name = initializer`.
+        std::regex typed("(^|[(,]\\s*|^\\s*(public|private|readonly|static|const)\\s+)([A-Za-z_][\\w.]*(<[^=()]*>)?(\\[\\])*\\??)\\s+" +
+                         name + "\\b");
+        if (std::regex_search(text, m, typed) && m[3].str() != "var" && m[3].str() != "const" &&
+            m[3].str() != "function" && m[3].str() != "for")
+            return typeName(m[3].str());
+        std::regex initialized("\\b(var|const)\\s+" + name + "\\s*=\\s*(.*)$");
+        if (!std::regex_search(text, m, initialized))
+            return "";
+        auto value = m[2].str();
+        if (value.empty())
+            return "";
+        if (value[0] == '"' || value[0] == '\'')
+            return "string";
+        if (value[0] == '[')
+            return "array";
+        if (value[0] == '{')
+            return "map";
+        if (value[0] == '<')
+            return value.rfind("<vector", 0) == 0 ? value.substr(1, 7) : "element";
+        static const std::regex call(R"(^([A-Za-z_][\w.]*)\s*(\(|"|$|\s))");
+        if (std::regex_search(value, m, call)) {
+            auto callee = m[1].str();
+            if (auto dot = callee.find('.'); dot != std::string::npos && f.imports.count(callee.substr(0, dot))) {
+                auto module = f.imports.at(callee.substr(0, dot));
+                auto member = callee.substr(dot + 1);
+                if (module == "desktop" && (member == "window" || member == "Window"))
+                    return "desktop.window";
+                return callee;
+            }
+            if (f.members.count(callee))
+                return callee;
+            // A function with a declared class result.
+            for (auto &g : f.globals)
+                if (g.name == callee && g.kind == "function") {
+                    static const std::regex returns(R"(\breturns\s+([A-Za-z_][\w.]*(\[\])?))");
+                    if (std::regex_search(g.signature, m, returns))
+                        return typeName(m[1].str());
+                }
+            return callee;
+        }
+        return "";
     }
     static std::vector<std::string> nativeMembers(const std::string &module) {
         static const std::map<std::string, std::vector<std::string>> table = {
@@ -743,7 +1300,11 @@ class Navigator {
                         "random_bytes", "random_hex", "random_int", "token", "secure_equal"}},
             {"encoding", {"base64_encode", "base64_decode", "base64url_encode",
                           "base64url_decode", "hex_encode", "hex_decode", "url_encode",
-                          "url_decode", "form_encode", "form_decode"}},
+                          "url_decode", "form_encode", "form_decode", "xor", "byte_length",
+                          "byte_at", "byte_slice", "byte"}},
+            {"ffi", {"open", "symbol", "call", "string", "close"}},
+            {"desktop", {"window", "run", "quit"}},
+            {"svg", {"render", "parse", "query", "query_all"}},
             {"uuid", {"v4", "v7", "is_valid"}},
             {"compress", {"gzip", "gunzip", "zlib", "unzlib", "deflate", "inflate", "crc32",
                           "zip", "unzip"}},
@@ -814,6 +1375,14 @@ int utf16Column(const std::string &line, int byte) {
 }
 struct Server {
     std::map<std::string, std::string> documents; // uri -> text
+    std::set<std::string> dirty;                  // documents changed since they were checked
+    void checkDirty() {
+        auto pending = std::move(dirty);
+        dirty.clear();
+        for (auto &uri : pending)
+            if (documents.count(uri))
+                diagnose(uri);
+    }
     Navigator navigator;
     std::string lineText(const std::string &path, int line) {
         auto f = navigator.index(path);
@@ -921,7 +1490,7 @@ struct Server {
             reply("{\"capabilities\":{\"textDocumentSync\":1,\"documentFormattingProvider\":true,"
                   "\"hoverProvider\":true,\"definitionProvider\":true,\"referencesProvider\":true,"
                   "\"renameProvider\":true,\"documentSymbolProvider\":true,"
-                  "\"completionProvider\":{\"triggerCharacters\":[\".\"]}},"
+                  "\"completionProvider\":{\"triggerCharacters\":[\".\",\"/\",\"<\",\"\\\"\"]}},"
                   "\"serverInfo\":{\"name\":\"flywheel\",\"version\":\"" FW_VERSION "\"}}");
         else if (method == "shutdown")
             reply("null");
@@ -939,12 +1508,15 @@ struct Server {
                     list && !list->empty())
                     documents[uri] = list->back()->get("text")->text();
             navigator.open(pathOf(uri), documents[uri]);
-            diagnose(uri);
+            // Checking compiles the program: it waits until typing pauses (see languageServer),
+            // so completion and hover answer at once.
+            dirty.insert(uri);
         } else if (method == "textDocument/didSave" && document())
-            diagnose(document()->get("uri")->text());
+            dirty.insert(document()->get("uri")->text());
         else if (method == "textDocument/didClose" && document()) {
             auto uri = document()->get("uri")->text();
             documents.erase(uri);
+            dirty.erase(uri);
             navigator.close(pathOf(uri));
             send("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{"
                  "\"uri\":" +
@@ -1013,15 +1585,65 @@ struct Server {
             static const std::map<std::string, int> kinds = {
                 {"method", 2},    {"function", 3}, {"field", 5},     {"variable", 6},
                 {"parameter", 6}, {"class", 7},    {"interface", 8}, {"import", 9},
-                {"enum", 13},     {"keyword", 14}, {"member", 20},   {"constant", 21},
-                {"component", 7}};
+                {"module", 9},    {"tag", 10},     {"enum", 13},     {"keyword", 14},
+                {"snippet", 15},  {"file", 17},    {"folder", 19},   {"member", 20},
+                {"constant", 21}, {"component", 7}};
             std::string items;
-            for (auto &[label, kind] : navigator.completions(path, line, column)) {
-                auto k = kinds.count(kind) ? kinds.at(kind) : 1;
-                items += (items.empty() ? "" : ",") + std::string("{\"label\":") + quote(label) +
-                         ",\"kind\":" + std::to_string(k) + ",\"detail\":" + quote(kind) + "}";
+            auto text = lineText(path, line);
+            for (auto &c : navigator.completions(path, line, column)) {
+                auto k = kinds.count(c.kind) ? kinds.at(c.kind) : 1;
+                std::string item = "{\"label\":" + quote(c.label) + ",\"kind\":" + std::to_string(k) +
+                                   ",\"detail\":" + quote(c.detail) + ",\"sortText\":" + quote(c.sort + c.label);
+                if (!c.documentation.empty())
+                    item += ",\"documentation\":{\"kind\":\"markdown\",\"value\":" + quote(c.documentation) + "}";
+                auto insert = c.insert.empty() ? c.label : c.insert;
+                if (c.snippet)
+                    item += ",\"insertTextFormat\":2";
+                if (c.from > 0)
+                    item += ",\"textEdit\":{\"range\":" +
+                            range(line - 1, utf16Column(text, c.from), line - 1, utf16Column(text, column)) +
+                            ",\"newText\":" + quote(insert) + "}";
+                else if (!c.insert.empty())
+                    item += ",\"insertText\":" + quote(insert);
+                if (!c.edit.empty())
+                    item += ",\"additionalTextEdits\":[{\"range\":" + range(c.editLine, 0, c.editLine, 0) +
+                            ",\"newText\":" + quote(c.edit) + "}]";
+                if (c.retrigger)
+                    item += ",\"command\":{\"title\":\"\",\"command\":\"editor.action.triggerSuggest\"}";
+                items += (items.empty() ? "" : ",") + item + "}";
             }
             reply("{\"isIncomplete\":false,\"items\":[" + items + "]}");
+        } else if ((method == "textDocument/inlayHint" || method == "flywheel/bareCalls") && document()) {
+            // Calls written without parentheses. inlayHint shows `(` before the first argument and
+            // `)` after the last; flywheel/bareCalls gives each call's callee end, first argument,
+            // and end, for editors that draw the parentheses themselves.
+            auto file = pathOf(document()->get("uri")->text());
+            int first = 0, last = 1 << 30;
+            if (auto r = params->get("range")) {
+                first = static_cast<int>(std::get<double>(r->get("start")->get("line")->value));
+                last = static_cast<int>(std::get<double>(r->get("end")->get("line")->value));
+            }
+            std::string out;
+            if (auto f = navigator.index(file))
+                for (auto &span : f->bareCalls) {
+                    if (span.sline - 1 < first || span.sline - 1 > last || span.eline <= 0)
+                        continue;
+                    auto text = lineText(file, span.sline);
+                    int argument = span.scol;
+                    while (argument - 1 < static_cast<int>(text.size()) && (text[argument - 1] == ' ' || text[argument - 1] == '\t'))
+                        ++argument;
+                    auto endText = lineText(file, span.eline);
+                    auto at = [&](int line, const std::string &t, int column) {
+                        return "{\"line\":" + std::to_string(line - 1) + ",\"character\":" + std::to_string(utf16Column(t, column)) + "}";
+                    };
+                    if (method == "flywheel/bareCalls")
+                        out += (out.empty() ? "" : ",") + std::string("{\"callee\":") + at(span.sline, text, span.scol) +
+                               ",\"argument\":" + at(span.sline, text, argument) + ",\"end\":" + at(span.eline, endText, span.ecol) + "}";
+                    else
+                        out += (out.empty() ? "" : ",") + std::string("{\"position\":") + at(span.sline, text, argument) +
+                               ",\"label\":\"(\"},{\"position\":" + at(span.eline, endText, span.ecol) + ",\"label\":\")\"}";
+                }
+            reply("[" + out + "]");
         } else if (method == "textDocument/documentSymbol" && document()) {
             static const std::map<std::string, int> kinds = {
                 {"class", 5},     {"method", 6},  {"field", 8},     {"enum", 10},
@@ -1042,11 +1664,35 @@ struct Server {
     }
 };
 } // namespace
+// Whether a message arrives on stdin within `milliseconds`.
+bool inputWithin(int milliseconds) {
+    if (std::cin.rdbuf()->in_avail() > 0)
+        return true;
+#ifdef _WIN32
+    auto handle = GetStdHandle(STD_INPUT_HANDLE);
+    for (int waited = 0;; waited += 10) {
+        DWORD available = 0;
+        if (!PeekNamedPipe(handle, nullptr, 0, nullptr, &available, nullptr))
+            return true; // not a pipe: read as before
+        if (available > 0)
+            return true;
+        if (waited >= milliseconds)
+            return false;
+        Sleep(10);
+    }
+#else
+    pollfd descriptor{0, POLLIN, 0};
+    return poll(&descriptor, 1, milliseconds) != 0;
+#endif
+}
 int languageServer() {
     std::ios::sync_with_stdio(false);
     Server server;
     std::string line;
     while (true) {
+        // Changed documents are checked once no message has come for a moment.
+        if (!server.dirty.empty() && !inputWithin(250))
+            server.checkDirty();
         size_t length = 0;
         while (std::getline(std::cin, line)) {
             if (!line.empty() && line.back() == '\r')

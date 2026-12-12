@@ -2,8 +2,8 @@
 #
 #     import vecmath.*
 #     var p = <vector3 1 2 3> + <vector3 0 1 0> * 2
-#     var turn = Quat.from_axis_angle(<vector3 0 1 0>, 90)
-#     var model = Mat4.translation(p) * turn.to_matrix()
+#     var turn = quat.from_axis_angle(<vector3 0 1 0>, 90)
+#     var model = mat4.translation(p) * turn.to_matrix()
 #
 # Both types are structs: values are copied like numbers and cost nothing to create. Angles are
 # in degrees. Matrices are column-major (the layout OpenGL, Vulkan, and Metal shaders read) and
@@ -14,8 +14,8 @@ private const double EPSILON = 0.000000001
 private const double DEGREES = math.PI / 180
 
 # A 4x4 matrix in column-major order: m0..m3 is the first column, m12..m14 the translation.
-# `Mat4()` is the identity.
-struct Mat4
+# `mat4()` is the identity.
+struct mat4
     double m0 = 1
     double m1 = 0
     double m2 = 0
@@ -46,9 +46,9 @@ struct Mat4
         return vector4(this.at(0, c), this.at(1, c), this.at(2, c), this.at(3, c))
     end
     # `a * b` applies b, then a.
-    function operator *(Mat4 b) returns Mat4
+    function operator *(mat4 b) returns mat4
         var a = this
-        return Mat4(
+        return mat4(
             a.m0 * b.m0 + a.m4 * b.m1 + a.m8 * b.m2 + a.m12 * b.m3,
             a.m1 * b.m0 + a.m5 * b.m1 + a.m9 * b.m2 + a.m13 * b.m3,
             a.m2 * b.m0 + a.m6 * b.m1 + a.m10 * b.m2 + a.m14 * b.m3,
@@ -80,8 +80,8 @@ struct Mat4
     function transform_direction(vector3 d) returns vector3
         return this.transform(vector4(d.x, d.y, d.z, 0)).xyz()
     end
-    function transposed() returns Mat4
-        return Mat4(this.m0, this.m4, this.m8, this.m12, this.m1, this.m5, this.m9, this.m13,
+    function transposed() returns mat4
+        return mat4(this.m0, this.m4, this.m8, this.m12, this.m1, this.m5, this.m9, this.m13,
             this.m2, this.m6, this.m10, this.m14, this.m3, this.m7, this.m11, this.m15)
     end
     function determinant() returns double
@@ -101,7 +101,7 @@ struct Mat4
         return s0 * c5 - s1 * c4 + s2 * c3 + s3 * c2 - s4 * c1 + s5 * c0
     end
     # The inverse; a matrix that cannot be inverted (determinant 0) raises ValueError.
-    function inverted() returns Mat4
+    function inverted() returns mat4
         var a = this
         var s0 = a.m0 * a.m5 - a.m4 * a.m1
         var s1 = a.m0 * a.m9 - a.m8 * a.m1
@@ -117,10 +117,10 @@ struct Mat4
         var c0 = a.m2 * a.m7 - a.m6 * a.m3
         var det = s0 * c5 - s1 * c4 + s2 * c3 + s3 * c2 - s4 * c1 + s5 * c0
         if math.abs(det) < EPSILON * EPSILON do
-            throw ValueError("Mat4.inverted: the matrix cannot be inverted")
+            throw ValueError("mat4.inverted: the matrix cannot be inverted")
         end
         var k = 1 / det
-        return Mat4(
+        return mat4(
             (a.m5 * c5 - a.m9 * c4 + a.m13 * c3) * k,
             (-a.m1 * c5 + a.m9 * c2 - a.m13 * c1) * k,
             (a.m1 * c4 - a.m5 * c2 + a.m13 * c0) * k,
@@ -138,14 +138,14 @@ struct Mat4
             (-a.m2 * s4 + a.m6 * s2 - a.m14 * s0) * k,
             (a.m2 * s3 - a.m6 * s1 + a.m10 * s0) * k)
     end
-    function translated(vector3 by) returns Mat4
-        return Mat4.translation(by) * this
+    function translated(vector3 by) returns mat4
+        return mat4.translation(by) * this
     end
-    function rotated(vector3 axis, double degrees) returns Mat4
-        return Mat4.rotation(axis, degrees) * this
+    function rotated(vector3 axis, double degrees) returns mat4
+        return mat4.rotation(axis, degrees) * this
     end
-    function scaled(vector3 by) returns Mat4
-        return Mat4.scaling(by) * this
+    function scaled(vector3 by) returns mat4
+        return mat4.scaling(by) * this
     end
     # The 16 numbers in column-major order, for uniforms and native code.
     function values() returns double[]
@@ -153,94 +153,94 @@ struct Mat4
             this.m9, this.m10, this.m11, this.m12, this.m13, this.m14, this.m15]
     end
 
-    static function identity() returns Mat4
-        return Mat4()
+    static function identity() returns mat4
+        return mat4()
     end
-    static function translation(vector3 by) returns Mat4
-        return Mat4(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, by.x, by.y, by.z, 1)
+    static function translation(vector3 by) returns mat4
+        return mat4(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, by.x, by.y, by.z, 1)
     end
-    static function scaling(vector3 by) returns Mat4
-        return Mat4(by.x, 0, 0, 0, 0, by.y, 0, 0, 0, 0, by.z, 0, 0, 0, 0, 1)
+    static function scaling(vector3 by) returns mat4
+        return mat4(by.x, 0, 0, 0, 0, by.y, 0, 0, 0, 0, by.z, 0, 0, 0, 0, 1)
     end
     # A rotation by `degrees` around `axis` (counterclockwise looking down the axis).
-    static function rotation(vector3 axis, double degrees) returns Mat4
+    static function rotation(vector3 axis, double degrees) returns mat4
         var n = axis.normalized()
         var a = degrees * DEGREES
         var c = math.cos(a)
         var s = math.sin(a)
         var t = 1 - c
-        return Mat4(
+        return mat4(
             t * n.x * n.x + c, t * n.x * n.y + s * n.z, t * n.x * n.z - s * n.y, 0,
             t * n.x * n.y - s * n.z, t * n.y * n.y + c, t * n.y * n.z + s * n.x, 0,
             t * n.x * n.z + s * n.y, t * n.y * n.z - s * n.x, t * n.z * n.z + c, 0,
             0, 0, 0, 1)
     end
     # A perspective projection with a vertical field of view in degrees; depth maps to -1..1.
-    static function perspective(double fov, double aspect, double near, double far) returns Mat4
+    static function perspective(double fov, double aspect, double near, double far) returns mat4
         var f = 1 / math.tan(fov * DEGREES / 2)
         var depth = near - far
-        return Mat4(f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + near) / depth, -1, 0, 0,
+        return mat4(f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + near) / depth, -1, 0, 0,
             2 * far * near / depth, 0)
     end
     static function orthographic(double left, double right, double bottom, double top,
-            double near, double far) returns Mat4
+            double near, double far) returns mat4
         var w = right - left
         var h = top - bottom
         var d = far - near
-        return Mat4(2 / w, 0, 0, 0, 0, 2 / h, 0, 0, 0, 0, -2 / d, 0, -(right + left) / w,
+        return mat4(2 / w, 0, 0, 0, 0, 2 / h, 0, 0, 0, 0, -2 / d, 0, -(right + left) / w,
             -(top + bottom) / h, -(far + near) / d, 1)
     end
     # A view matrix for a camera at `eye` looking at `target`.
-    static function look_at(vector3 eye, vector3 target, vector3 up) returns Mat4
+    static function look_at(vector3 eye, vector3 target, vector3 up) returns mat4
         var f = (target - eye).normalized()
         var s = f.cross(up).normalized()
         var u = s.cross(f)
-        return Mat4(s.x, u.x, -f.x, 0, s.y, u.y, -f.y, 0, s.z, u.z, -f.z, 0, -s.dot(eye),
+        return mat4(s.x, u.x, -f.x, 0, s.y, u.y, -f.y, 0, s.z, u.z, -f.z, 0, -s.dot(eye),
             -u.dot(eye), f.dot(eye), 1)
     end
 end
 
-# A rotation in 3D. `Quat()` is no rotation.
-struct Quat
+# A rotation in 3D. `quat()` is no rotation.
+struct quat
     double x = 0
     double y = 0
     double z = 0
     double w = 1
 
     # `a * b` rotates by b, then by a.
-    function operator *(Quat b) returns Quat
+    function operator *(quat b) returns quat
         var a = this
-        return Quat(a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+        return quat(a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
             a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
             a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
             a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z)
     end
-    function operator -() returns Quat
-        return Quat(-this.x, -this.y, -this.z, -this.w)
+    function operator -() returns quat
+        return quat(-this.x, -this.y, -this.z, -this.w)
     end
-    function dot(Quat other) returns double
+    function dot(quat other) returns double
         return this.x * other.x + this.y * other.y + this.z * other.z + this.w * other.w
     end
     function length() returns double
         return math.sqrt(this.dot(this))
     end
-    function normalized() returns Quat
+    function normalized() returns quat
         var size = this.length()
         if size < EPSILON do
-            return Quat()
+            return quat()
         end
-        return Quat(this.x / size, this.y / size, this.z / size, this.w / size)
+        return quat(this.x / size, this.y / size, this.z / size, this.w / size)
     end
     # The opposite rotation (for a unit quaternion).
-    function conjugate() returns Quat
-        return Quat(-this.x, -this.y, -this.z, this.w)
+    function conjugate() returns quat
+        return quat(-this.x, -this.y, -this.z, this.w)
     end
-    function inverted() returns Quat
+    function inverted() returns quat
         var d = this.dot(this)
         if d < EPSILON do
-            return Quat()
+            return quat()
         end
-        return Quat(-this.x / d, -this.y / d, -this.z / d, this.w / d)
+        return quat(-this.x / d, -this.y / d, -this.z / d, this.w / d)
     end
     # A vector turned by this rotation.
     function rotate(vector3 v) returns vector3
@@ -249,7 +249,7 @@ struct Quat
         return v + t * this.w + q.cross(t)
     end
     # The shortest-path interpolation from this rotation to `to`.
-    function slerp(Quat to, double t) returns Quat
+    function slerp(quat to, double t) returns quat
         var target = to
         var cosine = this.dot(to)
         if cosine < 0 do
@@ -257,17 +257,17 @@ struct Quat
             cosine = -cosine
         end
         if cosine > 0.9995 do
-            return Quat(this.x + (target.x - this.x) * t, this.y + (target.y - this.y) * t,
+            return quat(this.x + (target.x - this.x) * t, this.y + (target.y - this.y) * t,
                 this.z + (target.z - this.z) * t, this.w + (target.w - this.w) * t).normalized()
         end
         var angle = math.acos(cosine)
         var s = math.sin(angle)
         var a = math.sin((1 - t) * angle) / s
         var b = math.sin(t * angle) / s
-        return Quat(this.x * a + target.x * b, this.y * a + target.y * b,
+        return quat(this.x * a + target.x * b, this.y * a + target.y * b,
             this.z * a + target.z * b, this.w * a + target.w * b)
     end
-    function to_matrix() returns Mat4
+    function to_matrix() returns mat4
         var q = this.normalized()
         var xx = q.x * q.x
         var yy = q.y * q.y
@@ -278,7 +278,7 @@ struct Quat
         var wx = q.w * q.x
         var wy = q.w * q.y
         var wz = q.w * q.z
-        return Mat4(1 - 2 * (yy + zz), 2 * (xy + wz), 2 * (xz - wy), 0,
+        return mat4(1 - 2 * (yy + zz), 2 * (xy + wz), 2 * (xz - wy), 0,
             2 * (xy - wz), 1 - 2 * (xx + zz), 2 * (yz + wx), 0,
             2 * (xz + wy), 2 * (yz - wx), 1 - 2 * (xx + yy), 0,
             0, 0, 0, 1)
@@ -296,23 +296,23 @@ struct Quat
         return 2 * math.acos(math.clamp(this.normalized().w, -1.0, 1.0)) / DEGREES
     end
 
-    static function identity() returns Quat
-        return Quat()
+    static function identity() returns quat
+        return quat()
     end
-    static function from_axis_angle(vector3 axis, double degrees) returns Quat
+    static function from_axis_angle(vector3 axis, double degrees) returns quat
         var n = axis.normalized()
         var half = degrees * DEGREES / 2
         var s = math.sin(half)
-        return Quat(n.x * s, n.y * s, n.z * s, math.cos(half))
+        return quat(n.x * s, n.y * s, n.z * s, math.cos(half))
     end
     # Turns around x (pitch), then y (yaw), then z (roll), in degrees: the rotation applied
     # last is listed last.
-    static function from_euler(double pitch, double yaw, double roll) returns Quat
-        return Quat.from_axis_angle(vector3(0, 0, 1), roll) * Quat.from_axis_angle(vector3(0, 1, 0), yaw) *
-            Quat.from_axis_angle(vector3(1, 0, 0), pitch)
+    static function from_euler(double pitch, double yaw, double roll) returns quat
+        return quat.from_axis_angle(vector3(0, 0, 1), roll) * quat.from_axis_angle(vector3(0, 1, 0), yaw) *
+            quat.from_axis_angle(vector3(1, 0, 0), pitch)
     end
     # The rotation that turns direction `from` onto direction `to`.
-    static function between(vector3 from, vector3 to) returns Quat
+    static function between(vector3 from, vector3 to) returns quat
         var a = from.normalized()
         var b = to.normalized()
         var d = a.dot(b)
@@ -321,9 +321,9 @@ struct Quat
             if axis.length() < 0.000001 do
                 axis = vector3(0, 1, 0).cross(a)
             end
-            return Quat.from_axis_angle(axis, 180)
+            return quat.from_axis_angle(axis, 180)
         end
         var c = a.cross(b)
-        return Quat(c.x, c.y, c.z, 1 + d).normalized()
+        return quat(c.x, c.y, c.z, 1 + d).normalized()
     end
 end

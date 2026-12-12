@@ -1,0 +1,305 @@
+# Colors, styles, cursor control, and prompts for terminal programs.
+#
+#     import ansi
+#     print ansi.green("ok"), ansi.bold("3 files"), ansi.rgb("warm", 255, 160, 60)
+#     var name = ansi.prompt("Name", "world")
+#     if ansi.confirm("Overwrite?") do
+#         print ansi.progress(3, 10)
+#     end
+#
+# Styling functions return strings, so they compose: `ansi.bold(ansi.red("x"))`. Colors are left
+# out (the text is returned unchanged) when the NO_COLOR environment variable is set or TERM is
+# "dumb"; `ansi.set_enabled(true)` forces them on, as for FORCE_COLOR.
+import io
+import os
+
+const string ESC = "\u{1B}["
+
+bool active = detect()
+
+private function detect returns bool
+    if os.env("FORCE_COLOR") != "" do
+        return true
+    end
+    return os.env("NO_COLOR") == "" and os.env("TERM") != "dumb"
+end
+
+# Whether styling functions add escape codes.
+function enabled returns bool
+    return active
+end
+
+# Turns escape codes on or off for every later call.
+function set_enabled(bool on)
+    active = on
+end
+
+# `text` wrapped in the SGR codes `codes` (such as "1;31") and a reset.
+function style(string text, string codes) returns string
+    if not active or codes == "" do
+        return text
+    end
+    return ESC + codes + "m" + text + ESC + "0m"
+end
+
+function bold(string text) returns string
+    return style(text, "1")
+end
+function dim(string text) returns string
+    return style(text, "2")
+end
+function italic(string text) returns string
+    return style(text, "3")
+end
+function underline(string text) returns string
+    return style(text, "4")
+end
+function inverse(string text) returns string
+    return style(text, "7")
+end
+function strike(string text) returns string
+    return style(text, "9")
+end
+
+function black(string text) returns string
+    return style(text, "30")
+end
+function red(string text) returns string
+    return style(text, "31")
+end
+function green(string text) returns string
+    return style(text, "32")
+end
+function yellow(string text) returns string
+    return style(text, "33")
+end
+function blue(string text) returns string
+    return style(text, "34")
+end
+function magenta(string text) returns string
+    return style(text, "35")
+end
+function cyan(string text) returns string
+    return style(text, "36")
+end
+function white(string text) returns string
+    return style(text, "37")
+end
+function gray(string text) returns string
+    return style(text, "90")
+end
+
+# A named color: black, red, green, yellow, blue, magenta, cyan, white, gray, or a bright_
+# variant (bright_red); with `background`, the background color instead.
+function color(string text, string name, bool background = false) returns string
+    var names = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"]
+    var bright = name.starts_with("bright_")
+    var base = name
+    if bright do
+        base = name.slice(7)
+    end
+    if base == "gray" or base == "grey" do
+        return style(text, "100" if background else "90")
+    end
+    for i in 0..<names.length do
+        if names[i] == base do
+            var code = (40 if background else 30) + i + (60 if bright else 0)
+            return style(text, string(code))
+        end
+    end
+    throw ValueError("unknown color '" + name + "'")
+end
+
+# 24-bit color (most terminals); `background` colors behind the text.
+function rgb(string text, int r, int g, int b, bool background = false) returns string
+    return style(text, ("48" if background else "38") + ";2;" + string(r) + ";" + string(g) + ";" + string(b))
+end
+
+# One of the 256 palette colors.
+function color256(string text, int index, bool background = false) returns string
+    return style(text, ("48" if background else "38") + ";5;" + string(index))
+end
+
+# `text` without escape sequences.
+function strip(string text) returns string
+    var out = ""
+    var chars = text.chars()
+    int i = 0
+    while i < chars.length do
+        if chars[i] == '\u{1B}' and i + 1 < chars.length and chars[i + 1] == '[' do
+            i += 2
+            while i < chars.length and not ((chars[i] >= 'A' and chars[i] <= 'Z') or (chars[i] >= 'a' and chars[i] <= 'z')) do
+                i += 1
+            end
+            i += 1
+            continue
+        end
+        out += chars[i]
+        i += 1
+    end
+    return out
+end
+
+# The number of characters `text` shows, without escape sequences.
+function width(string text) returns int
+    return strip(text).length
+end
+
+# `text` padded with spaces to show `columns` characters (styled text keeps its codes).
+function pad(string text, int columns) returns string
+    var shown = width(text)
+    return text if shown >= columns else text + " ".repeat(columns - shown)
+end
+
+# Cursor and screen control sequences, to write with io.write.
+function up(int n = 1) returns string
+    return ESC + string(n) + "A"
+end
+function down(int n = 1) returns string
+    return ESC + string(n) + "B"
+end
+function forward(int n = 1) returns string
+    return ESC + string(n) + "C"
+end
+function back(int n = 1) returns string
+    return ESC + string(n) + "D"
+end
+# Moves to a 1-based row and column.
+function move_to(int row, int column) returns string
+    return ESC + string(row) + ";" + string(column) + "H"
+end
+function clear_screen returns string
+    return ESC + "2J" + ESC + "H"
+end
+function clear_line returns string
+    return "\r" + ESC + "2K"
+end
+function hide_cursor returns string
+    return ESC + "?25l"
+end
+function show_cursor returns string
+    return ESC + "?25h"
+end
+function save_cursor returns string
+    return "\u{1B}7"
+end
+function restore_cursor returns string
+    return "\u{1B}8"
+end
+
+# Writes `text` over the current line, as for a status that keeps changing.
+function status(string text)
+    io.write(clear_line() + text)
+    io.flush()
+end
+
+# A progress bar such as `[#########-----------]  45%`.
+function progress(int done, int total, int columns = 30) returns string
+    var fraction = 1.0 if total <= 0 else double(done) / double(total)
+    if fraction < 0.0 do
+        fraction = 0.0
+    end
+    if fraction > 1.0 do
+        fraction = 1.0
+    end
+    var filled = int(fraction * double(columns))
+    var percent = string(int(fraction * 100.0)).pad_start(3)
+    return "[" + green("#".repeat(filled)) + dim("-".repeat(columns - filled)) + "] " + percent + "%"
+end
+
+# Asks a question and returns the answer, or `default_value` for an empty answer or the end
+# of input.
+function prompt(string question, string default_value = "") returns string
+    var shown = bold(question)
+    if default_value != "" do
+        shown += " " + dim("(" + default_value + ")")
+    end
+    io.write(shown + ": ")
+    io.flush()
+    var line = io.read_line()
+    if line == null do
+        return default_value
+    end
+    var answer = line.trim()
+    return default_value if answer == "" else answer
+end
+
+# Asks a yes/no question; an empty answer is `default_value`.
+function confirm(string question, bool default_value = false) returns bool
+    while true do
+        io.write(bold(question) + " " + dim("[Y/n]" if default_value else "[y/N]") + " ")
+        io.flush()
+        var line = io.read_line()
+        if line == null do
+            return default_value
+        end
+        var answer = line.trim().lower()
+        if answer == "" do
+            return default_value
+        end
+        if answer == "y" or answer == "yes" do
+            return true
+        end
+        if answer == "n" or answer == "no" do
+            return false
+        end
+        print yellow("Please answer y or n.")
+    end
+    return default_value
+end
+
+# Shows numbered options and returns the index chosen (`default_index` for an empty answer).
+function choose(string question, string[] options, int default_index = 0) returns int
+    print bold(question)
+    for i in 0..<options.length do
+        var marker = cyan(">") if i == default_index else " "
+        print " " + marker + " " + string(i + 1) + ". " + options[i]
+    end
+    while true do
+        io.write(dim("choose 1-" + string(options.length)) + " " + dim("(" + string(default_index + 1) + ")") + ": ")
+        io.flush()
+        var line = io.read_line()
+        if line == null or line.trim() == "" do
+            return default_index
+        end
+        try
+            var n = int(line.trim())
+            if n >= 1 and n <= options.length do
+                return n - 1
+            end
+        catch CastError e
+        end
+        for i in 0..<options.length do
+            if options[i].lower() == line.trim().lower() do
+                return i
+            end
+        end
+        print yellow("Enter a number from 1 to " + string(options.length) + ".")
+    end
+    return default_index
+end
+
+# Rows of cells as aligned columns; the first row is bold when `header` is true.
+function table(string[][] rows, bool header = true) returns string
+    int[] widths = []
+    for row in rows do
+        for i in 0..<row.length do
+            if i >= widths.length do
+                widths.push(0)
+            end
+            if width(row[i]) > widths[i] do
+                widths[i] = width(row[i])
+            end
+        end
+    end
+    var out = ""
+    for r in 0..<rows.length do
+        var line = ""
+        for i in 0..<rows[r].length do
+            var cell = pad(rows[r][i], widths[i]) if i + 1 < rows[r].length else rows[r][i]
+            line += ("  " if i > 0 else "") + (bold(cell) if header and r == 0 else cell)
+        end
+        out += line + "\n"
+    end
+    return out
+end

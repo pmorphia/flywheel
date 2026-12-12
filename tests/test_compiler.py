@@ -1650,15 +1650,69 @@ NEGATIVE.update(
     }
 )
 
+POSITIVE.update(
+    {
+        "parameters_without_parentheses": (
+            "function add int a, int b, int c returns int\nreturn a+b+c\nend\n"
+            "function value int n = 1 returns int\nreturn n\nend\n"
+            "function greet string name\nprint \"hi {name}\"\nend\n"
+            "class Box\n    int v = 0\n    function plus int n returns int\n        return this.v + n\n    end\nend\n"
+            "print add(1, 2, 3)\nprint value()\nprint value(4)\ngreet \"bo\"\nprint Box(5).plus(2)",
+            "6\n1\n4\nhi bo\n7\n",
+        ),
+    }
+)
+
+POSITIVE.update(
+    {
+        "qualified_html_tags": (
+            'import html\nimport svg as s\nprint <html.div class="x"><html.h1>T</html.h1><html.br><html.p>a</html.p></html.div>\n'
+            'print <s.svg><s.circle r="1" /></s.svg>',
+            '<div class="x"><h1>T</h1><br><p>a</p></div>\n<svg><circle r="1"></circle></svg>\n',
+        ),
+        "lowercase_library_types": (
+            "import random\nimport vecmath.*\nimport args\nvar g = random.generator(3)\nvar old = random.Generator(3)\n"
+            "print g.random() == old.random(), mat4() == Mat4(), quat().angle()\n"
+            'var p = args.parser("t")\np.flag("v", "v", "verbose")\nprint p.parse(["-v"]).flag("v")',
+            "true true 0\ntrue\n",
+        ),
+        "byte_helpers": (
+            'import encoding\nvar d = "h\\u{E9}llo"\nprint encoding.byte_length(d), d.length, encoding.byte_at(d, 1), encoding.byte_slice(d, 3)\n'
+            'print encoding.xor(encoding.xor(d, "k1"), "k1") == d, encoding.hex_encode(encoding.byte(255))',
+            "6 5 195 llo\ntrue ff\n",
+        ),
+        "library_cli": (
+            'import cli\nvar app = cli.app("notes", "Keeps notes.", "1.0")\napp.flag("verbose", "v", "more")\n'
+            'var add = app.command("add", "add one")\nadd.option("tag", "t", "a tag", "misc")\nadd.positional("text", "the note")\n'
+            'var r = app.parse(["add", "-v", "--tag=work", "hi"])\nprint r.command, r.flag("verbose"), r.get("tag"), r.get("text")\n'
+            'try\n    app.parse_or_throw(["add", "--tagg", "x"])\ncatch cli.usage_error e\n    print e.message\nend\n'
+            'print add.usage()',
+            "add true work hi\nunknown option --tagg (did you mean --tag?)\nusage: notes add [options] TEXT\n",
+        ),
+        "library_xml_markdown_ansi": (
+            'import xml\nimport markdown\nimport ansi\n'
+            'var doc = xml.parse("<a x=\\"1\\"><b>t &amp; u</b><!-- c --><b><![CDATA[<r>]]></b></a>")\n'
+            'print doc.get("x"), doc.all("b").length, doc.child("b").text(), doc\n'
+            'print markdown.render("# T\\n\\n*a* `b` [c](d)\\n\\n- x\\n- y")\n'
+            'ansi.set_enabled(true)\nprint ansi.strip(ansi.bold(ansi.red("z"))), ansi.width(ansi.green("abc"))',
+            '1 2 t & u <a x="1"><b>t &amp; u</b><b>&lt;r&gt;</b></a>\n<h1>T</h1>\n<p><em>a</em> <code>b</code> <a href="d">c</a></p>\n<ul>\n<li>x</li>\n<li>y</li>\n</ul>\n\nz 3\n',
+        ),
+    }
+)
+
+if sys.platform.startswith("linux"):
+    POSITIVE["ffi_libc_libm"] = (
+        'import ffi\nvar libm = ffi.open("m")\nprint ffi.call(ffi.symbol(libm, "cos"), "double(double)", 0.0)\n'
+        'print ffi.call(ffi.symbol(libm, "pow"), "double", 2.0, 10.0), ffi.call(ffi.symbol(libm, "sqrtf"), "float(float x)", 4.0)\n'
+        'var libc = ffi.open("")\nprint ffi.call(ffi.symbol(libc, "strlen"), "size_t(const char *s)", "h\\u{E9}llo"), ffi.call(ffi.symbol(libc, "abs"), "int32(int32)", -7)',
+        "1\n1024 2\n6 7\n",
+    )
+
 NEGATIVE.update(
     {
-        "parameter_parentheses_required": (
-            "function add int a, int b returns int\nreturn a+b\nend",
-            "function declarations with parameters require parentheses",
-        ),
-        "default_parameter_parentheses_required": (
-            "function value int n = 1 returns int\nreturn n\nend",
-            "function declarations with parameters require parentheses",
+        "parameter_name_missing": (
+            "function add int a, int returns int\nreturn a\nend",
+            "expected a parameter name",
         ),
     }
 )
@@ -2742,7 +2796,7 @@ POSITIVE.update(
             "print u.host, u.port, u.path, u.params(), url.join(\"http://a/b/c/d;p?q\", \"../g\")\n"
             'var f = bigint.of(1)\nfor n in 1..25 do\n    f = f * bigint.of(n)\nend\nprint f, f // bigint.parse("1000000"), bigint.of(2).pow(70)\n'
             'print decimal.parse("0.1") + decimal.parse("0.2"), decimal.parse("2.675").round(2), decimal.of(1) / decimal.of(8)\n'
-            'var cli = args.Parser("tool")\ncli.flag("verbose", "v", "more")\ncli.option("width", "w", "w", "80")\ncli.positional("files", "in", true)\n'
+            'var cli = args.parser("tool")\ncli.flag("verbose", "v", "more")\ncli.option("width", "w", "w", "80")\ncli.positional("files", "in", true)\n'
             'var p = cli.parse_or_throw(["-v", "--width=5", "a", "b"])\nprint p.flag("verbose"), p.integer("width"), p.list("files")\n'
             'var doc = html.parse("<ul><li>one<li class=x>two</ul><p>a &amp; b")\n'
             'print html.query_all(doc, "li").length, doc\n',
@@ -4728,7 +4782,7 @@ print web.static("/assets", "public", {port})
                          result.stderr)
 
     def test_vecmath_and_reexports(self):
-        self.source.write_text('import vecmath.*\nimport math\nvar a = vector3(1, 2, 3)\nprint a + vector3(1, 1, 1) * 2, 2 * a, a.cross(vector3(0, 1, 0)), a.dot(a)\nvar m = Mat4.translation(vector3(10, 0, 0)) * Mat4.rotation(vector3(0, 1, 0), 90)\nprint m.transform_point(vector3(1, 0, 0))\nvar inv = m.inverted()\nprint inv.transform_point(m.transform_point(a))\nprint (m * inv) == Mat4()\nvar q = Quat.from_axis_angle(vector3(0, 1, 0), 90)\nprint q.rotate(vector3(1, 0, 0)), q.to_matrix().transform_direction(vector3(1, 0, 0))\nprint q.slerp(Quat(), 0.5).angle(), q.angle(), q.axis()\nprint Quat.between(vector3(1, 0, 0), vector3(0, 0, 1)).rotate(vector3(1, 0, 0))\nvar p = Mat4.perspective(60, 16 / 9.0, 0.1, 100) * Mat4.look_at(vector3(0, 0, 5), vector3(0, 0, 0), vector3(0, 1, 0))\nprint p.transform_point(vector3(0, 0, 0)).z\nprint vector2(3, 4).length(), vector2.from_angle(90), m.at(0, 3), m.values().length\nprint Mat4().determinant(), Mat4.scaling(vector3(2, 3, 4)).determinant()\n', encoding="utf-8")
+        self.source.write_text('import vecmath.*\nimport math\nvar a = vector3(1, 2, 3)\nprint a + vector3(1, 1, 1) * 2, 2 * a, a.cross(vector3(0, 1, 0)), a.dot(a)\nvar m = mat4.translation(vector3(10, 0, 0)) * mat4.rotation(vector3(0, 1, 0), 90)\nprint m.transform_point(vector3(1, 0, 0))\nvar inv = m.inverted()\nprint inv.transform_point(m.transform_point(a))\nprint (m * inv) == mat4()\nvar q = quat.from_axis_angle(vector3(0, 1, 0), 90)\nprint q.rotate(vector3(1, 0, 0)), q.to_matrix().transform_direction(vector3(1, 0, 0))\nprint q.slerp(quat(), 0.5).angle(), q.angle(), q.axis()\nprint quat.between(vector3(1, 0, 0), vector3(0, 0, 1)).rotate(vector3(1, 0, 0))\nvar p = mat4.perspective(60, 16 / 9.0, 0.1, 100) * mat4.look_at(vector3(0, 0, 5), vector3(0, 0, 0), vector3(0, 1, 0))\nprint p.transform_point(vector3(0, 0, 0)).z\nprint vector2(3, 4).length(), vector2.from_angle(90), m.at(0, 3), m.values().length\nprint mat4().determinant(), mat4.scaling(vector3(2, 3, 4)).determinant()\n', encoding="utf-8")
         result = subprocess.run([COMPILER, "--run", self.source], capture_output=True, text=True, timeout=180)
         # Rotations leave rounding noise near 1e-16 whose sign depends on the C library's sin and
         # cos (MSVC's differ from glibc's in the last bit); such values compare as 0.
@@ -4737,9 +4791,9 @@ print web.static("/assets", "public", {port})
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, noise('<vector3 x=3 y=4 z=5> <vector3 x=2 y=4 z=6> <vector3 x=-3 y=0 z=1> 14\n<vector3 x=10 y=0 z=-1>\n<vector3 x=1 y=2 z=3>\ntrue\n<vector3 x=2.22044604925031e-16 y=0 z=-1> <vector3 x=2.22044604925031e-16 y=0 z=-1>\n45 90 <vector3 x=0 y=1 z=0>\n<vector3 x=2.22044604925031e-16 y=0 z=1>\n0.961961961961962\n5 <vector2 x=6.12323399573677e-17 y=1> 10 16\n1 24\n'), ""))
         # `public import name.*` makes a module's names part of the importing module's.
         (self.root / "shapes.fw").write_text("public import vecmath.*\nfunction turn() returns Quat\n"
-                                            "    return Quat.from_axis_angle(<vector3 0 1 0>, 90)\nend\n", encoding="utf-8")
-        self.source.write_text("import shapes\nimport vecmath\nvecmath.Quat q = shapes.Quat() * "
-                               "shapes.turn()\nprint q.angle(), shapes.Mat4().m0\n", encoding="utf-8")
+                                            "    return quat.from_axis_angle(<vector3 0 1 0>, 90)\nend\n", encoding="utf-8")
+        self.source.write_text("import shapes\nimport vecmath\nvecmath.Quat q = shapes.quat() * "
+                               "shapes.turn()\nprint q.angle(), shapes.mat4().m0\n", encoding="utf-8")
         result = subprocess.run([COMPILER, "--run", self.source], capture_output=True, text=True, timeout=180)
         self.assertEqual((result.returncode, result.stdout), (0, "90 1\n"), result.stderr)
         (self.root / "shapes.fw").write_text("public import vecmath\n", encoding="utf-8")
@@ -5102,11 +5156,11 @@ POSITIVE.update({
         'int[]? none = null\nprint deep_copy(none)\n',
         'true false true true 0\n1 50 true\n3 2 hi [[1], [2]]\nnull\nfree 5\n'),
     "random_generator": (
-        'import random\nvar a = random.Generator(42)\nvar b = random.Generator(42)\n'
+        'import random\nvar a = random.generator(42)\nvar b = random.generator(42)\n'
         'int[] xs = []\nint[] ys = []\nfor i in 0..<5 do\n    xs.push(a.integer(1, 100))\n    ys.push(b.integer(1, 100))\nend\n'
         'print xs.join(",") == ys.join(","), a.step()\n'
-        'var c = a.copy()\nprint a.random() == c.random(), random.Generator(7).step(), random.Generator(-7).step() > 0\n'
-        'var counts = [0, 0, 0]\nvar g = random.Generator(1)\nfor i in 0..<3000 do\n    counts[g.below(3)] += 1\nend\n'
+        'var c = a.copy()\nprint a.random() == c.random(), random.generator(7).step(), random.generator(-7).step() > 0\n'
+        'var counts = [0, 0, 0]\nvar g = random.generator(1)\nfor i in 0..<3000 do\n    counts[g.below(3)] += 1\nend\n'
         'print counts.all(function(int n) => n > 900), g.shuffled([1, 2, 3]).length, g.sample([1, 2, 3], 2).length\n'
         'var saved = deep_copy(g)\nprint g.integer(0, 1000000) == saved.integer(0, 1000000)\n',
         'true 1382922524\ntrue 952341680 true\ntrue 3 2\ntrue\n'),

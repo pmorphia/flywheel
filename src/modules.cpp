@@ -13,7 +13,8 @@ const std::set<std::string> native = {"desktop", "core",    "html",        "fs",
                                       "os",      "time",    "json",        "web",  "testing",
                                       "collections", "io",  "net",         "regex", "thread",
                                       "gc",      "svg",     "crypto",      "encoding", "uuid",
-                                      "compress", "sqlite", "toml", "yaml", "flywheel", "hot"};
+                                      "compress", "sqlite", "toml", "yaml", "flywheel", "hot",
+                                      "ffi"};
 // Types that native modules export, spelled module.type in source.
 const std::map<std::string, std::set<std::string>> nativeTypes = {
     {"json", {"value"}},
@@ -32,6 +33,8 @@ struct Unit {
     std::map<std::string, Unit *> modules;
     std::map<std::string, std::string> builtins;
     bool html = false, svg = false;
+    // Set by `<html.h1>` / `<svg.circle>`: the tag set is used, qualified, by this module.
+    bool qualifiedHtml = false, qualifiedSvg = false;
     std::set<std::string> familyTags; // element family tags visible in this module
     // Unit namespaces this module declares (hidden names unqualified), and the modules whose
     // namespaces it sees: its imports, and the units library behind `import time`.
@@ -201,6 +204,16 @@ class Loader {
     Program merged;
     // The public names of a module with the qualified names they stand for, including those of
     // modules it re-exports (`public import name.*`).
+    // A library module, or one that re-exports one (Aperture's `public import vecmath.*`).
+    bool libraryBacked(Unit &u, int depth = 0) {
+        if (isLibraryPath(u.path))
+            return true;
+        if (depth < 8)
+            for (auto &alias : u.program.reexports)
+                if (auto m = u.modules.find(alias); m != u.modules.end() && libraryBacked(*m->second, depth + 1))
+                    return true;
+        return false;
+    }
     std::map<std::string, std::string> visibleNames(Unit &u) {
         std::map<std::string, std::string> out;
         for (auto &alias : u.program.reexports)
@@ -221,6 +234,15 @@ class Loader {
                 if (auto m = u.modules.find(alias); m != u.modules.end() && m->second->own.count(name) &&
                                                     !m->second->program.privateNames.count(name))
                     return exported(*m->second, name, loc);
+            // Library types are lowercase (`random.generator`, `vecmath.mat4`); the capitalized
+            // names of earlier versions (`random.Generator`, `ap.Mat4`) still resolve to them.
+            auto lower = name;
+            for (auto &c : lower)
+                c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (lower != name && std::isupper(static_cast<unsigned char>(name[0]))) {
+                if (libraryBacked(u))
+                    return exported(u, lower, loc);
+            }
             throw Error(loc, "module '" + u.path + "' has no exported name '" + name + "'");
         }
         return it->second;
@@ -365,7 +387,15 @@ class Loader {
             e.text = type(u, e.text, e.loc);
         if (e.kind == "element" && !e.text.empty()) {
             auto dot = e.text.find('.');
-            if (dot != std::string::npos && u.modules.count(e.text.substr(0, dot))) {
+            // `<html.h1>` and `<svg.circle>` name a tag of the html or svg module imported
+            // without a wildcard (`import html`, or `import html as h` for `<h.h1>`).
+            const std::string *tagSet = nullptr;
+            if (dot != std::string::npos && u.builtins.count(e.text.substr(0, dot)))
+                tagSet = &u.builtins.at(e.text.substr(0, dot));
+            if (tagSet && (*tagSet == "$native$html" || *tagSet == "$native$svg")) {
+                (*tagSet == "$native$html" ? u.qualifiedHtml : u.qualifiedSvg) = true;
+                e.text = e.text.substr(dot + 1);
+            } else if (dot != std::string::npos && u.modules.count(e.text.substr(0, dot))) {
                 auto &dependency = *u.modules.at(e.text.substr(0, dot));
                 auto name = e.text.substr(dot + 1);
                 auto qualified = exported(dependency, name, e.loc);
@@ -376,7 +406,7 @@ class Loader {
                 e.text = u.tags.at(e.text);
             else if (!u.html && !u.svg && !u.familyTags.count(e.text))
                 throw Error(e.loc,
-                            "unknown tag '" + e.text + "'; import html.* or declare a component");
+                            "unknown tag '" + e.text + "'; import html.* (or write <html." + e.text + "> after import html) or declare a component");
         }
         for (auto &a : e.args)
             expression(u, *a, locals);
@@ -1001,6 +1031,22 @@ class Loader {
                         if (dependency.program.components.count(publicName))
                             u.tags[publicName] = qualified;
                     }
+                // The capitalized names library types had before 2.35 (`Mat4` after
+                // `import vecmath.*`) still name them, unless the module uses the name itself.
+                if (u.program.wildcards.count(alias))
+                    for (auto &[publicName, qualified] : visibleNames(dependency)) {
+                        static const std::map<std::string, std::string> legacy = {
+                            {"bigint", "BigInt"}, {"generator", "Generator"}, {"decimal", "Decimal"},
+                            {"rounding", "Rounding"}, {"url", "Url"},       {"level", "Level"},
+                            {"spec", "Spec"},     {"usage", "Usage"},         {"parsed", "Parsed"},
+                            {"parser", "Parser"}, {"node", "Node"},           {"mat4", "Mat4"},
+                            {"quat", "Quat"}};
+                        auto old = legacy.find(publicName);
+                        if (old != legacy.end() && libraryBacked(dependency) &&
+                            !u.names.count(old->second) && !u.own.count(old->second) &&
+                            !u.program.imports.count(old->second))
+                            u.names[old->second] = qualified;
+                    }
             } else if (native.count(name) && !pathImport(name)) {
                 if (u.program.wildcards.count(alias) && name != "html" && name != "svg")
                     throw Error(importLoc,
@@ -1088,8 +1134,8 @@ class Loader {
         }
         for (auto &s : u.program.body)
             merged.body.push_back(std::move(s));
-        merged.html = merged.html || u.html;
-        merged.svg = merged.svg || u.svg;
+        merged.html = merged.html || u.html || u.qualifiedHtml;
+        merged.svg = merged.svg || u.svg || u.qualifiedSvg;
         for (auto &family : u.program.families)
             merged.families.push_back(family);
         stack.pop_back();

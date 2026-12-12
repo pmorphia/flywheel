@@ -12,16 +12,16 @@
 # Limbs hold base-10^9 digits, least significant first; zero has no limbs and sign 0.
 const BASE = 1000000000
 
-class BigInt
+class bigint
     private readonly int sign
     private readonly int[] limbs
 
-    function operator +(BigInt other) returns BigInt
+    function operator +(bigint other) returns bigint
         if this.sign == 0 do
             return other
         end
         if other.sign == 0 do
-            return BigInt(this.sign, this.limbs)
+            return bigint(this.sign, this.limbs)
         end
         if this.sign == other.sign do
             return make(this.sign, add_limbs(this.limbs, other.limbs))
@@ -36,15 +36,15 @@ class BigInt
         return make(other.sign, subtract_limbs(other.limbs, this.limbs))
     end
 
-    function operator -() returns BigInt
-        return BigInt(-this.sign, this.limbs)
+    function operator -() returns bigint
+        return bigint(-this.sign, this.limbs)
     end
 
-    function operator -(BigInt other) returns BigInt
-        return BigInt(this.sign, this.limbs) + (-other)
+    function operator -(bigint other) returns bigint
+        return bigint(this.sign, this.limbs) + (-other)
     end
 
-    function operator *(BigInt other) returns BigInt
+    function operator *(bigint other) returns bigint
         if this.sign == 0 or other.sign == 0 do
             return zero()
         end
@@ -52,17 +52,17 @@ class BigInt
     end
 
     # Division truncates toward zero, like `//` on int.
-    function operator //(BigInt other) returns BigInt
+    function operator //(bigint other) returns bigint
         return this.divmod(other)[0]
     end
 
     # The remainder has the sign of the dividend, like `%` on int.
-    function operator %(BigInt other) returns BigInt
+    function operator %(bigint other) returns bigint
         return this.divmod(other)[1]
     end
 
     # Quotient and remainder; raises NumericError for division by zero.
-    function divmod(BigInt other) returns [BigInt, BigInt]
+    function divmod(bigint other) returns [bigint, bigint]
         if other.sign == 0 do
             throw NumericError("division by zero")
         end
@@ -70,7 +70,7 @@ class BigInt
         return [make(this.sign * other.sign, q), make(this.sign, r)]
     end
 
-    function compare(BigInt other) returns int
+    function compare(bigint other) returns int
         if this.sign != other.sign do
             if this.sign < other.sign do
                 return -1
@@ -80,15 +80,15 @@ class BigInt
         return compare_limbs(this.limbs, other.limbs) * this.sign
     end
 
-    function operator ==(BigInt other) returns bool
+    function operator ==(bigint other) returns bool
         return this.compare(other) == 0
     end
 
-    function operator <(BigInt other) returns bool
+    function operator <(bigint other) returns bool
         return this.compare(other) < 0
     end
 
-    function equals(BigInt other) returns bool
+    function equals(bigint other) returns bool
         return this.compare(other) == 0
     end
 
@@ -100,8 +100,8 @@ class BigInt
         return h
     end
 
-    function abs returns BigInt
-        return BigInt(this.sign * this.sign, this.limbs)
+    function abs returns bigint
+        return bigint(this.sign * this.sign, this.limbs)
     end
 
     # -1, 0, or 1.
@@ -114,12 +114,12 @@ class BigInt
     end
 
     # This value raised to a non-negative int power.
-    function pow(int exponent) returns BigInt
+    function pow(int exponent) returns bigint
         if exponent < 0 do
-            throw ValueError("BigInt.pow needs a non-negative exponent")
+            throw ValueError("bigint.pow needs a non-negative exponent")
         end
         var result = of(1)
-        var square = BigInt(this.sign, this.limbs)
+        var square = bigint(this.sign, this.limbs)
         var e = exponent
         while e > 0 do
             if e % 2 == 1 do
@@ -136,7 +136,7 @@ class BigInt
     # The value as an int; raises NumericError when it does not fit in 64 bits.
     function to_int returns int
         if this.compare(parse("9223372036854775807")) > 0 or this.compare(parse("-9223372036854775808")) < 0 do
-            throw NumericError("BigInt " + this.to_string() + " does not fit in int")
+            throw NumericError("bigint " + this.to_string() + " does not fit in int")
         end
         if this.sign < 0 and this.compare(parse("-9223372036854775808")) == 0 do
             return -9223372036854775807 - 1
@@ -172,24 +172,24 @@ class BigInt
     end
 end
 
-function zero returns BigInt
+function zero returns bigint
     int[] none = []
-    return BigInt(0, none)
+    return bigint(0, none)
 end
 
 # Normalizes limbs (drops leading zero limbs) and the sign of zero.
-function make(int sign, int[] limbs) returns BigInt
+function make(int sign, int[] limbs) returns bigint
     while limbs.length > 0 and limbs[limbs.length - 1] == 0 do
         limbs.pop()
     end
     if limbs.length == 0 do
         return zero()
     end
-    return BigInt(sign, limbs)
+    return bigint(sign, limbs)
 end
 
-# A BigInt with the value of an int.
-function of(int value) returns BigInt
+# A bigint with the value of an int.
+function of(int value) returns bigint
     if value == 0 do
         return zero()
     end
@@ -207,11 +207,11 @@ function of(int value) returns BigInt
         limbs.push(v % BASE)
         v = v // BASE
     end
-    return BigInt(sign, limbs)
+    return bigint(sign, limbs)
 end
 
 # Parses optional sign and decimal digits (underscores allowed between digits).
-function parse(string text) returns BigInt
+function parse(string text) returns bigint
     var t = text.trim().replace("_", "")
     int sign = 1
     if t.starts_with("-") do

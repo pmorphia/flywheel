@@ -1,0 +1,419 @@
+# Command-line programs: flags, options, positional arguments, and subcommands, with generated
+# --help (and --version when the program has one).
+#
+#     import cli
+#     var app = cli.app("notes", "Keeps notes.", "1.2.0")
+#     app.flag("verbose", "v", "print more")
+#     var add = app.command("add", "add a note")
+#     add.option("tag", "t", "a tag for the note", "misc")
+#     add.positional("text", "the note")
+#     var list = app.command("list", "show notes")
+#     list.option("limit", "n", "how many to show", "10")
+#
+#     var args = app.parse()             # os.args() by default
+#     match args.command
+#         case "add" do
+#             print "adding", args.get("text"), "tagged", args.get("tag")
+#         case "list" do
+#             print "showing", args.integer("limit")
+#         else do
+#             print app.help()
+#     end
+#
+# Flags and options of a program also apply after its subcommands (`notes add -v hi`). `--x=1`,
+# `-x 1`, `-x1`, combined flags (`-vq`), and `--` (everything after it is positional) work as in
+# most tools. `parse` prints help and exits 0 for -h/--help, prints the version for --version,
+# and prints the problem with a usage line to standard error and exits 2 for a bad command line;
+# `parse_or_throw` raises `cli.usage_error` instead.
+import io
+import os
+
+# Raised by parse_or_throw for an invalid command line; `help` is the text to show with it.
+class usage_error
+    string message
+    string help = ""
+end
+
+# One declared flag, option, or positional argument.
+class argument
+    string name
+    string short = ""
+    string help = ""
+    bool takes_value = false
+    string default_value = ""
+    bool required = false
+    bool many = false
+    string env = ""
+end
+
+# The parsed command line.
+class result
+    # The subcommand chosen, "" for none; nested subcommands are joined by spaces ("remote add").
+    string command = ""
+    map<string, string> values = {}
+    map<string, bool> flags = {}
+    map<string, string[]> lists = {}
+
+    # Whether a flag was given.
+    function flag(string name) returns bool
+        if name in this.flags do
+            return this.flags[name]
+        end
+        return false
+    end
+
+    # An option or positional value: the last one given, its default, or "".
+    function get(string name) returns string
+        if name in this.values do
+            return this.values[name]
+        end
+        return ""
+    end
+
+    # Whether an option or positional has a value (given or by default).
+    function has(string name) returns bool
+        return name in this.values
+    end
+
+    # A value as an int; raises ValueError for other text.
+    function integer(string name) returns int
+        var text = this.get(name)
+        try
+            return int(text)
+        catch CastError e
+            throw ValueError(name + " expects a whole number, got '" + text + "'")
+        end
+    end
+
+    # A value as a double; raises ValueError for other text.
+    function number(string name) returns double
+        var text = this.get(name)
+        try
+            return double(text)
+        catch CastError e
+            throw ValueError(name + " expects a number, got '" + text + "'")
+        end
+    end
+
+    # Every value of a repeated option or of a positional that takes several.
+    function list(string name) returns string[]
+        if name in this.lists do
+            return this.lists[name]
+        end
+        if name in this.values do
+            return [this.values[name]]
+        end
+        return []
+    end
+end
+
+# A program, or one of its subcommands.
+class app
+    string name
+    string description = ""
+    string version = ""
+    argument[] options = []
+    argument[] positionals = []
+    app[] commands = []
+    string path = ""
+
+    # A switch: --name, or -s with a one-letter short name.
+    function flag(string name, string short = "", string help = "") returns app
+        this.options.push(argument(name, short, help))
+        return this
+    end
+
+    # An option with a value: --name value, --name=value, -s value, or -svalue. With `env`, an
+    # environment variable supplies the value when the option is not given.
+    function option(string name, string short = "", string help = "", string default_value = "",
+                    bool required = false, string env = "") returns app
+        this.options.push(argument(name, short, help, true, default_value, required, false, env))
+        return this
+    end
+
+    # A positional argument; `many` takes every remaining one (it must come last).
+    function positional(string name, string help = "", bool many = false, bool required = true,
+                        string default_value = "") returns app
+        this.positionals.push(argument(name, "", help, true, default_value, required, many))
+        return this
+    end
+
+    # Declares a subcommand and returns it, to declare its own arguments.
+    function command(string name, string help = "") returns app
+        var sub = app(name, help)
+        sub.path = (this.path + " " if this.path != "" else this.name + " ") + name
+        this.commands.push(sub)
+        return sub
+    end
+
+    # The usage line, such as `usage: notes add [options] TEXT`.
+    function usage returns string
+        var line = "usage: " + (this.path if this.path != "" else this.name)
+        if this.options.length > 0 do
+            line += " [options]"
+        end
+        if this.commands.length > 0 do
+            line += " <command>"
+        end
+        for p in this.positionals do
+            var shown = p.name.upper() + ("..." if p.many else "")
+            line += (" " + shown if p.required else " [" + shown + "]")
+        end
+        return line
+    end
+
+    # The help text: usage, description, commands, arguments, and options.
+    function help returns string
+        var out = this.usage() + "\n"
+        if this.description != "" do
+            out += "\n" + this.description + "\n"
+        end
+        if this.commands.length > 0 do
+            out += "\ncommands:\n"
+            for c in this.commands do
+                out += "  " + c.name.pad_end(24) + c.description + "\n"
+            end
+        end
+        if this.positionals.length > 0 do
+            out += "\narguments:\n"
+            for p in this.positionals do
+                var text = p.help
+                if p.default_value != "" do
+                    text += " (default: " + p.default_value + ")"
+                end
+                out += "  " + p.name.upper().pad_end(24) + text + "\n"
+            end
+        end
+        out += "\noptions:\n"
+        out += "  " + "-h, --help".pad_end(24) + "show this help and exit\n"
+        if this.version != "" do
+            out += "  " + "--version".pad_end(24) + "show the version and exit\n"
+        end
+        for o in this.options do
+            var names = "    --" + o.name
+            if o.short != "" do
+                names = "-" + o.short + ", --" + o.name
+            end
+            if o.takes_value do
+                names += " " + o.name.upper()
+            end
+            var text = o.help
+            if o.default_value != "" do
+                text += " (default: " + o.default_value + ")"
+            end
+            if o.env != "" do
+                text += " [$" + o.env + "]"
+            end
+            if o.required do
+                text += " (required)"
+            end
+            out += "  " + names.pad_end(24) + text + "\n"
+        end
+        if this.commands.length > 0 do
+            out += "\nRun '" + (this.path if this.path != "" else this.name) + " <command> --help' for a command's options.\n"
+        end
+        return out
+    end
+
+    # Parses arguments (the program's own by default), raising usage_error for an invalid
+    # command line. For --help the message is "help", for --version "version".
+    function parse_or_throw(string[] arguments = os.args()) returns result
+        var out = result()
+        argument[] known = []
+        this.parse_into(arguments, 0, out, known)
+        return out
+    end
+
+    # Parses arguments (the program's own by default); see the module comment for what it
+    # prints and when it exits.
+    function parse(string[] arguments = os.args()) returns result
+        try
+            return this.parse_or_throw(arguments)
+        catch usage_error problem
+            if problem.message == "help" do
+                io.write(problem.help)
+                os.exit(0)
+            end
+            if problem.message == "version" do
+                print this.name + " " + this.version
+                os.exit(0)
+            end
+            io.write_error(this.name + ": " + problem.message + "\n" + problem.help.lines()[0] + "\n")
+            io.write_error("Try '" + this.name + " --help' for more information.\n")
+            os.exit(2)
+        end
+        return result()
+    end
+
+    private function find(argument[] known, string name, bool short) returns argument?
+        for i in 0..<known.length do
+            var o = known[known.length - 1 - i]
+            if (short and o.short == name) or (not short and o.name == name) do
+                return o
+            end
+        end
+        return null
+    end
+
+    private function store(result out, argument o, string value, string[] given)
+        if o.name in given do
+            out.lists[o.name].push(value)
+        else do
+            given.push(o.name)
+            out.lists[o.name] = [value]
+        end
+        out.values[o.name] = value
+    end
+
+    private function parse_into(string[] arguments, int first, result out, argument[] known) returns void
+        for o in this.options do
+            known.push(o)
+            if o.takes_value and o.default_value != "" do
+                out.values[o.name] = o.default_value
+            end
+            if o.takes_value and o.env != "" and os.env(o.env) != "" do
+                out.values[o.name] = os.env(o.env)
+            end
+        end
+        for p in this.positionals do
+            if p.default_value != "" do
+                out.values[p.name] = p.default_value
+            end
+        end
+        string[] loose = []
+        string[] given = []
+        bool literal = false
+        int i = first
+        while i < arguments.length do
+            var a = arguments[i]
+            i += 1
+            if literal or a == "-" or not a.starts_with("-") do
+                # The first positional word may name a subcommand.
+                if not literal and loose.length == 0 and this.commands.length > 0 do
+                    for c in this.commands do
+                        if c.name == a do
+                            out.command = (out.command + " " if out.command != "" else "") + a
+                            this.check_required(out, given)
+                            c.parse_into(arguments, i, out, known)
+                            return
+                        end
+                    end
+                    throw usage_error("unknown command '" + a + "'", this.help())
+                end
+                loose.push(a)
+                continue
+            end
+            if a == "--" do
+                literal = true
+                continue
+            end
+            if a == "-h" or a == "--help" do
+                throw usage_error("help", this.help())
+            end
+            if a == "--version" and this.version != "" do
+                throw usage_error("version", this.help())
+            end
+            if a.starts_with("--") do
+                var body = a.slice(2)
+                var equals = body.find("=")
+                var name = body
+                if equals >= 0 do
+                    name = body.slice(0, equals)
+                end
+                var found = this.find(known, name, false)
+                if found == null do
+                    throw usage_error("unknown option --" + name + this.suggest(known, name), this.help())
+                end
+                if not found.takes_value do
+                    if equals >= 0 do
+                        throw usage_error("--" + name + " does not take a value", this.help())
+                    end
+                    out.flags[name] = true
+                    continue
+                end
+                var value = ""
+                if equals >= 0 do
+                    value = body.slice(equals + 1)
+                else do
+                    if i >= arguments.length do
+                        throw usage_error("--" + name + " needs a value", this.help())
+                    end
+                    value = arguments[i]
+                    i += 1
+                end
+                this.store(out, found, value, given)
+                continue
+            end
+            # Short options: -v, -vq (several flags), -o value, -ovalue.
+            var letters = a.slice(1).chars()
+            int k = 0
+            while k < letters.length do
+                var letter = string(letters[k])
+                var found = this.find(known, letter, true)
+                if found == null do
+                    throw usage_error("unknown option -" + letter, this.help())
+                end
+                if not found.takes_value do
+                    out.flags[found.name] = true
+                    k += 1
+                    continue
+                end
+                var rest = a.slice(k + 2)
+                if rest == "" do
+                    if i >= arguments.length do
+                        throw usage_error("-" + letter + " needs a value", this.help())
+                    end
+                    rest = arguments[i]
+                    i += 1
+                end
+                this.store(out, found, rest, given)
+                k = letters.length
+            end
+        end
+        int next = 0
+        for p in this.positionals do
+            if p.many do
+                string[] rest = []
+                while next < loose.length do
+                    rest.push(loose[next])
+                    next += 1
+                end
+                if rest.length == 0 and p.required and p.default_value == "" do
+                    throw usage_error("missing " + p.name.upper(), this.help())
+                end
+                if rest.length > 0 do
+                    out.lists[p.name] = rest
+                    out.values[p.name] = rest[rest.length - 1]
+                end
+            else if next < loose.length do
+                out.values[p.name] = loose[next]
+                next += 1
+            else if p.required and p.default_value == "" do
+                throw usage_error("missing " + p.name.upper(), this.help())
+            end
+        end
+        if next < loose.length do
+            throw usage_error("unexpected argument '" + loose[next] + "'", this.help())
+        end
+        this.check_required(out, given)
+    end
+
+    private function check_required(result out, string[] given) returns void
+        for o in this.options do
+            if o.required and not (o.name in out.values) do
+                throw usage_error("--" + o.name + " is required", this.help())
+            end
+        end
+    end
+
+    # " (did you mean --verbose?)" for a close option name, or "".
+    private function suggest(argument[] known, string name) returns string
+        for o in known do
+            if o.name.starts_with(name) or name.starts_with(o.name) or
+               (o.name.length > 2 and name.contains(o.name.slice(0, 3))) do
+                return " (did you mean --" + o.name + "?)"
+            end
+        end
+        return ""
+    end
+end

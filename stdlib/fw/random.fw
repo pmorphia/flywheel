@@ -134,12 +134,12 @@ end
 # Its state is plain fields, so `deep_copy` of a game state saves the generator with it and
 # restoring the copy replays the same numbers.
 #
-#     var rng = random.Generator(42)
+#     var rng = random.generator(42)
 #     var damage = rng.integer(8, 12)
 #
 # The algorithm is MRG32k3a (L'Ecuyer, 1999): period about 2^191, and every step is integer
 # arithmetic whose products stay below 2^53.
-class Generator
+class generator
     int s10 = 0
     int s11 = 0
     int s12 = 0
@@ -206,7 +206,7 @@ class Generator
     # An integer in the inclusive range [low, high].
     function integer(int low, int high) returns int
         if low > high do
-            throw ValueError("Generator.integer requires low <= high")
+            throw ValueError("generator.integer requires low <= high")
         end
         var span = high - low + 1
         if span > 0 and span <= 4294967087 do
@@ -220,7 +220,7 @@ class Generator
     # An integer in [0, n), for picking an index.
     function below(int n) returns int
         if n <= 0 do
-            throw ValueError("Generator.below requires a positive bound")
+            throw ValueError("generator.below requires a positive bound")
         end
         return this.integer(0, n - 1)
     end
@@ -228,7 +228,7 @@ class Generator
     # A double in [low, high).
     function uniform(double low, double high) returns double
         if low > high do
-            throw ValueError("Generator.uniform requires low <= high")
+            throw ValueError("generator.uniform requires low <= high")
         end
         return low + (high - low) * this.random()
     end
@@ -236,7 +236,7 @@ class Generator
     # true with probability p (0 to 1).
     function chance(double p = 0.5) returns bool
         if p < 0.0 or p > 1.0 do
-            throw ValueError("Generator.chance requires a probability from 0 to 1")
+            throw ValueError("generator.chance requires a probability from 0 to 1")
         end
         return this.random() < p
     end
@@ -244,7 +244,7 @@ class Generator
     # A normally distributed double (Box-Muller).
     function normal(double mean = 0.0, double stddev = 1.0) returns double
         if stddev < 0.0 do
-            throw ValueError("Generator.normal requires stddev >= 0")
+            throw ValueError("generator.normal requires stddev >= 0")
         end
         var u = 1.0 - this.random()
         var v = this.random()
@@ -254,7 +254,7 @@ class Generator
     # One item, uniformly.
     function choice<T>(T[] items) returns T
         if items.length == 0 do
-            throw IndexError("Generator.choice of an empty array")
+            throw IndexError("generator.choice of an empty array")
         end
         return items[this.below(items.length)]
     end
@@ -262,17 +262,17 @@ class Generator
     # One item, with probability proportional to its weight.
     function weighted<T>(T[] items, double[] weights) returns T
         if items.length == 0 or items.length != weights.length do
-            throw ValueError("Generator.weighted needs one weight per item and at least one item")
+            throw ValueError("generator.weighted needs one weight per item and at least one item")
         end
         var total = 0.0
         for w in weights do
             if w < 0.0 or not math.is_finite(w) do
-                throw ValueError("Generator.weighted requires finite, non-negative weights")
+                throw ValueError("generator.weighted requires finite, non-negative weights")
             end
             total += w
         end
         if total <= 0.0 do
-            throw ValueError("Generator.weighted requires a positive total weight")
+            throw ValueError("generator.weighted requires a positive total weight")
         end
         var target = this.random() * total
         var last = 0
@@ -310,7 +310,7 @@ class Generator
     # `count` items from distinct positions, in random order.
     function sample<T>(T[] items, int count) returns T[]
         if count < 0 or count > items.length do
-            throw ValueError("Generator.sample count must be from 0 to the array length")
+            throw ValueError("generator.sample count must be from 0 to the array length")
         end
         var pool = items.copy()
         T[] out = []
@@ -325,8 +325,8 @@ class Generator
     end
 
     # A second generator at the same point in the sequence; the two then move independently.
-    function copy() returns Generator
-        var other = Generator(0)
+    function copy() returns generator
+        var other = generator(0)
         other.s10 = this.s10
         other.s11 = this.s11
         other.s12 = this.s12

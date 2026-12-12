@@ -3423,6 +3423,7 @@ end
     std::optional<Val> sequenceTool(Val sequence, const std::string &method, Expr &call);
     std::optional<Val> mathCall(const std::string &name, std::vector<Val> &args);
     std::optional<Val> stdlibCall(const std::string &name, std::vector<Val> &args, Ty expected);
+    Val ffiCall(Expr &e, const std::string &function, std::vector<Val> &args);
     void foreignBody(Signature &sig);
     bool sameLayout(Ty a, Ty b);
     llvm::Value *relabel(llvm::Value *v, Ty from, Ty to);
@@ -3556,7 +3557,7 @@ end
             "desktop", "html", "math", "fs",          "os", "json",  "web", "time",
             "testing", "core", "io",   "collections", "net", "regex", "thread", "gc",
             "svg",     "crypto", "encoding", "uuid", "compress", "sqlite", "toml", "yaml", "flywheel",
-            "hot"};
+            "hot", "ffi"};
         for (auto &[alias, name] : p.imports) {
             if (!modules.count(name))
                 error("module '" + name +
@@ -6183,6 +6184,8 @@ Val Compiler::invoke(Expr &e, Ty expected) {
     }
     if (auto result = mathCall(name, args))
         return *result;
+    if (name.rfind("ffi.", 0) == 0)
+        return ffiCall(e, name.substr(4), args);
     if (auto result = stdlibCall(name, args, expected))
         return *result;
     if (name == "math.sqrt" || name == "math.sin" || name == "math.cos") {
@@ -7181,6 +7184,152 @@ Val Compiler::sequenceMethod(Val sequence, const std::string &method, Expr &e) {
         store(state.address, {llvm::ConstantPointerNull::get(b.getPtrTy()), state.type});
     return final;
 }
+// The ffi module (runtime/ffi.inc): ffi.open, ffi.symbol, ffi.close, ffi.string, and
+// ffi.call(function, "result(params)", args...), whose signature is a string literal so that the
+// result has a static type. Without parentheses the parameters follow the arguments' types.
+Val Compiler::ffiCall(Expr &e, const std::string &function, std::vector<Val> &args) {
+    auto arity = [&](size_t low, size_t high) {
+        if (args.size() < low || args.size() > high)
+            error("ffi." + function + " expects " + std::to_string(low) +
+                  (low == high ? "" : " to " + std::to_string(high)) + " argument(s)");
+    };
+    auto str = [&](size_t i) { return convert(args[i], Ty{"string"}).v; };
+    auto integer = [&](size_t i) { return convert(args[i], Ty{"i64"}).v; };
+    if (function == "open") {
+        arity(1, 1);
+        return {call("fw_ffi_open", b.getInt64Ty(), {str(0)}), Ty{"i64"}};
+    }
+    if (function == "symbol") {
+        arity(2, 2);
+        return {call("fw_ffi_symbol", b.getInt64Ty(), {integer(0), str(1)}), Ty{"i64"}};
+    }
+    if (function == "close") {
+        arity(1, 1);
+        call("fw_ffi_close", b.getVoidTy(), {integer(0)});
+        return {};
+    }
+    if (function == "string") {
+        arity(1, 1);
+        return {objectCall("fw_ffi_string", {frame, integer(0)}), Ty{"string"}};
+    }
+    if (function != "call")
+        error("ffi has no function '" + function + "' (open, symbol, call, string, close)");
+    if (args.size() < 2)
+        error("ffi.call expects a function address, a signature such as \"double(double)\", and "
+              "the arguments");
+    auto &signature = *e.args[2];
+    if (signature.kind != "string")
+        error("ffi.call needs its signature as a string literal, such as \"double(double)\"");
+    auto kindOf = [](std::string t) -> char {
+        t.erase(std::remove(t.begin(), t.end(), ' '), t.end());
+        static const std::map<std::string, char> kinds = {
+            {"int", 'i'},     {"long", 'i'},     {"int64", 'i'},  {"i64", 'i'},   {"size_t", 'i'},
+            {"uint64", 'i'},  {"u64", 'i'},      {"int32", 'w'},  {"i32", 'w'},   {"uint32", 'w'},
+            {"u32", 'w'},     {"short", 'w'},    {"char", 'w'},   {"unsigned", 'w'}, {"int16", 'w'},
+            {"int8", 'w'},    {"uint8", 'w'},    {"uint16", 'w'}, {"bool", 'b'},  {"pointer", 'p'},
+            {"ptr", 'p'},     {"handle", 'p'},   {"string", 's'}, {"char*", 's'}, {"constchar*", 's'},
+            {"double", 'd'},  {"f64", 'd'},      {"float", 'f'},  {"f32", 'f'},   {"void", 'v'}};
+        if (auto it = kinds.find(t); it != kinds.end())
+            return it->second;
+        return t.find('*') != std::string::npos ? 'p' : 0;
+    };
+    auto text = signature.text;
+    auto open = text.find('(');
+    auto result = kindOf(open == std::string::npos ? text : text.substr(0, open));
+    if (!result)
+        error("unknown result type in ffi signature '" + text + "'");
+    std::string kinds;
+    if (open != std::string::npos) {
+        auto close = text.rfind(')');
+        if (close == std::string::npos || close < open)
+            error("ffi signature '" + text + "' is missing ')'");
+        std::stringstream parts(text.substr(open + 1, close - open - 1));
+        std::string part;
+        while (std::getline(parts, part, ',')) {
+            auto trimmedPart = part;
+            trimmedPart.erase(0, trimmedPart.find_first_not_of(' '));
+            while (!trimmedPart.empty() && trimmedPart.back() == ' ')
+                trimmedPart.pop_back();
+            if (trimmedPart.empty() || trimmedPart == "void")
+                continue;
+            // A parameter may be named: "double x", "const char *name".
+            auto stem = trimmedPart;
+            while (!stem.empty() && (std::isalnum(static_cast<unsigned char>(stem.back())) || stem.back() == '_'))
+                stem.pop_back();
+            char kind = 0;
+            if (!stem.empty() && (stem.back() == ' ' || stem.back() == '*'))
+                kind = kindOf(stem);
+            if (!kind)
+                kind = kindOf(trimmedPart);
+            if (!kind || kind == 'v')
+                error("unknown parameter type '" + trimmedPart + "' in ffi signature '" + text + "'");
+            kinds += kind;
+        }
+        if (kinds.size() != args.size() - 2)
+            error("ffi signature '" + text + "' has " + std::to_string(kinds.size()) +
+                  " parameter(s), but " + std::to_string(args.size() - 2) + " argument(s) follow it");
+    } else
+        for (size_t i = 2; i < args.size(); ++i) {
+            auto &t = args[i].t;
+            if (t.real())
+                kinds += 'd';
+            else if (t.name == "bool")
+                kinds += 'b';
+            else if (t.name == "string")
+                kinds += 's';
+            else if (t.integer())
+                kinds += 'i';
+            else
+                error("ffi.call passes int, double, bool, and string arguments, not " + t.name);
+        }
+    if (kinds.size() > 12)
+        error("ffi.call takes at most 12 arguments");
+    auto count = std::max<size_t>(kinds.size(), 1);
+    llvm::IRBuilder<> entry(&current->getEntryBlock(), current->getEntryBlock().begin());
+    auto slots = entry.CreateAlloca(llvm::ArrayType::get(b.getInt64Ty(), count), nullptr, "ffi.args");
+    for (size_t i = 0; i < kinds.size(); ++i) {
+        auto &a = args[i + 2];
+        llvm::Value *slot = nullptr;
+        switch (kinds[i]) {
+        case 'd':
+        case 'f':
+            if (!a.t.numeric())
+                error("ffi.call argument " + std::to_string(i + 1) + " must be a number");
+            slot = b.CreateBitCast(convert(a, Ty{"double"}, true).v, b.getInt64Ty());
+            break;
+        case 's':
+            if (a.t.name != "string")
+                error("ffi.call argument " + std::to_string(i + 1) + " must be a string");
+            slot = b.CreatePtrToInt(convert(a, Ty{"string"}).v, b.getInt64Ty());
+            break;
+        case 'b':
+            slot = b.CreateZExt(convert(a, Ty{"bool"}).v, b.getInt64Ty());
+            break;
+        default:
+            if (!a.t.integer())
+                error("ffi.call argument " + std::to_string(i + 1) + " must be an int");
+            slot = convert(a, Ty{"i64"}).v;
+        }
+        b.CreateStore(slot, b.CreateConstInBoundsGEP2_32(slots->getAllocatedType(), slots, 0,
+                                                         static_cast<unsigned>(i)));
+    }
+    auto bits = call("fw_ffi_call", b.getInt64Ty(),
+                     {frame, convert(args[0], Ty{"i64"}).v, i64(result == 's' ? 'p' : result),
+                      literal(kinds).v, slots, i64(static_cast<int64_t>(kinds.size()))});
+    switch (result) {
+    case 'v':
+        return {};
+    case 'd':
+    case 'f':
+        return {b.CreateBitCast(bits, b.getDoubleTy()), Ty{"double"}};
+    case 'b':
+        return {b.CreateICmpNE(bits, i64(0)), Ty{"bool"}};
+    case 's':
+        return {objectCall("fw_ffi_string", {frame, bits}), Ty{"string"}};
+    default:
+        return {bits, Ty{"i64"}};
+    }
+}
 std::optional<Val> Compiler::stdlibCall(const std::string &name, std::vector<Val> &args,
                                         Ty expected) {
     auto dot = name.find('.');
@@ -7431,6 +7580,28 @@ std::optional<Val> Compiler::stdlibCall(const std::string &name, std::vector<Val
         return std::nullopt;
     }
     if (module == "encoding") {
+        if (function == "xor") {
+            arity(2, 2);
+            return object("fw_bytes_xor", {str(0), str(1)}, Ty{"string"});
+        }
+        if (function == "byte_length") {
+            arity(1, 1);
+            return Val{call("fw_byte_length", b.getInt64Ty(), {str(0)}), Ty{"i64"}};
+        }
+        if (function == "byte_at") {
+            arity(2, 2);
+            return Val{call("fw_byte_at", b.getInt64Ty(), {str(0), integer(1)}), Ty{"i64"}};
+        }
+        if (function == "byte_slice") {
+            arity(2, 3);
+            return object("fw_byte_slice",
+                          {str(0), integer(1), args.size() == 3 ? integer(2) : i64(INT64_MIN)},
+                          Ty{"string"});
+        }
+        if (function == "byte") {
+            arity(1, 1);
+            return object("fw_byte_string", {integer(0)}, Ty{"string"});
+        }
         static const std::map<std::string, int> formats = {
             {"base64", 0}, {"base64url", 1}, {"hex", 2}, {"url", 3}, {"form", 4}};
         auto underscore = function.rfind('_');

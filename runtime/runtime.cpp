@@ -1348,10 +1348,9 @@ void fw_remove(Object *path) {
 }
 Object *fw_env(Frame *f, Object *name) {
     try {
+        // An unset variable reads as "", as documented (and as Flywheel Lite and flywheel.js do).
         auto p = std::getenv(name->text.c_str());
-        if (!p)
-            fail("environment variable is not set");
-        return string(f, p);
+        return string(f, p ? p : "");
     } catch (const NativeFailure &e) {
         recordFailure(e.type, e.message);
         return {};
@@ -2508,4 +2507,5 @@ int64_t fw_hot_enabled() {
 #include "web.inc"
 #include "stdlib.inc"
 #include "library.inc"
+#include "ffi.inc"
 #include "concurrency.inc"

@@ -249,6 +249,9 @@ struct Program {
     bool usesPrelude = false;
     // Merged program: the hidden prefix of the prelude's names ("$m3$"), empty when not loaded.
     std::string prelude;
+    // Calls written without parentheses (`print 1, 2`): sline:scol is just past the callee and
+    // eline:ecol just past the last argument. Editors show them as `print(1, 2)`.
+    std::vector<Span> bareCalls;
 };
 class Parser {
     std::vector<Token> tokens;
@@ -257,6 +260,7 @@ class Parser {
     std::unordered_set<std::string> declaredCallables;
     size_t pos = 0;
     std::vector<int> bodyDepths;
+    std::vector<Span> bareCalls;
     size_t index(size_t n);
     Token &peek(size_t n = 0);
     Token take();
