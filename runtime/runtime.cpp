@@ -1348,7 +1348,7 @@ void fw_remove(Object *path) {
 }
 Object *fw_env(Frame *f, Object *name) {
     try {
-        // An unset variable reads as "", as documented (and as Flywheel Lite and flywheel.js do).
+        // An unset variable reads as "", as documented (and as Flywheel Lite and flywheel js do).
         auto p = std::getenv(name->text.c_str());
         return string(f, p ? p : "");
     } catch (const NativeFailure &e) {

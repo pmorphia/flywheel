@@ -10,7 +10,7 @@
 //       13 | print divide(1, 0)
 //          |       ^^^^^^^^^^^^
 //
-// Flywheel Lite (src/diag.c) and flywheel.js (formatDiagnostic) print the same format.
+// Flywheel Lite (src/diag.c) and flywheel js (formatDiagnostic) print the same format.
 #pragma once
 #include <algorithm>
 #include <cctype>
@@ -368,7 +368,7 @@ inline std::string unescape(const std::string &s) {
 }
 } // namespace detail
 // Keeps the report, without source lines, as the last error of `source` (in the same format
-// as Flywheel Lite and flywheel.js). `record` is recordPath(source).
+// as Flywheel Lite and flywheel js). `record` is recordPath(source).
 inline void writeRecord(const std::string &record, const std::string &source, const Report &r) {
     using detail::escape;
     if (record.empty())

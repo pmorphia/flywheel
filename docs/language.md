@@ -188,16 +188,16 @@ These names are available everywhere, with no import. They tell a program about 
 | `__line__` | `int` | Line the name is written on |
 | `__args__` | `string[]` | The program's arguments, like `os.args()` |
 | `__version__` | `string` | Version of the running implementation, without the pre-release tag: `"2.28"` |
-| `__flywheel__` | `string` | Flywheel version the implementation follows. Same as `__version__` for the compiler. Flywheel Lite and flywheel.js have their own version numbers |
-| `__impl__` | `string` | `"flywheel"` (the compiler), `"lite"` (Flywheel Lite), or `"js"` (flywheel.js) |
-| `__os__` | `string` | `"linux"`, `"windows"`, `"macos"`, or `"unix"`; `"browser"` for flywheel.js in a browser |
+| `__flywheel__` | `string` | Flywheel version the implementation follows. Same as `__version__` for the compiler. Flywheel Lite and flywheel js have their own version numbers |
+| `__impl__` | `string` | `"flywheel"` (the compiler), `"lite"` (Flywheel Lite), or `"js"` (flywheel js) |
+| `__os__` | `string` | `"linux"`, `"windows"`, `"macos"`, or `"unix"`; `"browser"` for flywheel js in a browser |
 | `__arch__` | `string` | `"x86_64"`, `"arm64"`, `"x86"`, `"arm"`, `"riscv64"`, or `"unknown"` |
 
 ```flywheel
 import fs
 var config = fs.join(__dir__, "config.toml")    # next to this source file, wherever it runs from
 if __impl__ == "js" do
-    print "running in flywheel.js {__version__}, following Flywheel {__flywheel__}"
+    print "running in flywheel js {__version__}, following Flywheel {__flywheel__}"
 end
 print "{__file__}:{__line__}: {__args__.length} arguments on {__os__}/{__arch__}"
 ```
