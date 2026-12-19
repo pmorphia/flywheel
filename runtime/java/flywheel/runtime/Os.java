@@ -122,13 +122,30 @@ public final class Os {
         if (s.indexOf('\0') >= 0)
             throw new Fail("process arguments cannot contain NUL bytes", "ProcessError");
     }
+    /**
+     * Windows programs split one command line, where a quote inside an argument needs a backslash,
+     * and so does each backslash before it. Java leaves that to its caller.
+     */
+    private static String quoted(String s) {
+        if (!Files.WINDOWS || s.indexOf('"') < 0)
+            return s;
+        var out = new StringBuilder("\"");
+        int slashes = 0;
+        for (char c : s.toCharArray()) {
+            if (c == '"')
+                out.append("\\".repeat(slashes + 1));
+            slashes = c == '\\' ? slashes + 1 : 0;
+            out.append(c);
+        }
+        return out.append("\\".repeat(slashes)).append('"').toString();
+    }
     private static ProcessBuilder builder(Request r, List<String> stage) {
         if (stage.isEmpty() || stage.get(0).isEmpty())
             throw new Fail("each process needs a nonempty command", "ProcessError");
         var command = new ArrayList<String>();
         for (String s : stage) {
             argument(s);
-            command.add(Text.unicode(s));
+            command.add(quoted(Text.unicode(s)));
         }
         var b = new ProcessBuilder(command);
         var env = b.environment();
@@ -397,7 +414,7 @@ public final class Os {
     }
     private static boolean signal(long target, long signal) {
         try {
-            var b = new ProcessBuilder("/bin/sh", "-c", "kill -" + signal + " -- " + target);
+            var b = new ProcessBuilder("/bin/sh", "-c", "kill -s " + signal + " -- " + target);
             b.redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD);
             return waitFor(b.start()) == 0;
         } catch (IOException e) {
