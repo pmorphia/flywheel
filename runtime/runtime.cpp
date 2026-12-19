@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cctype>
 #include <cerrno>
 #include <charconv>
@@ -100,6 +101,10 @@ struct MapIndex {
 // Native state owned by a Resource object (files, sockets, threads, ...).
 struct NativeResource {
     virtual ~NativeResource() = default;
+    // How it prints, when it is more than <its type> (Java objects).
+    virtual std::optional<std::string> shown() const {
+        return std::nullopt;
+    }
 };
 // A desktop window: its loaded tree (re-rendered after callbacks), JavaScript bindings, the
 // event handlers of the current rendering, and scripts waiting to run in the page.
@@ -2509,3 +2514,4 @@ int64_t fw_hot_enabled() {
 #include "library.inc"
 #include "ffi.inc"
 #include "concurrency.inc"
+#include "java.inc"

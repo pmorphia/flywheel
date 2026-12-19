@@ -1,5 +1,5 @@
-# A jar for Fabric Loader (experimental): flywheel --jar examples/jar/hello.fw
-# The top-level statements run when the loader initializes the jar, and print writes to its log.
+# A jar: flywheel --jar examples/jar/hello.fw, then java -jar hello.jar
+import java java.lang.Integer
 import java java.lang.Math
 import java java.math.BigDecimal
 
@@ -28,4 +28,17 @@ print "27 reaches 1 in {collatz(27)} steps"
 print "the larger of 3 and 7 is {Math.max(3, 7)}, and 2 to the 0.5 is {Math.sqrt(2.0)}"
 
 var price = BigDecimal("1.10")
+class Visit
+    string name
+    BigDecimal paid
+end
+var visits = [Visit("Ada", price), Visit("Grace", price.multiply(BigDecimal("3")))]
+for visit in visits do
+    print "{visit.name} paid {visit.paid}"
+end
+try
+    Integer.parseInt("three")
+catch "NumberFormatException" e
+    print "Java says: {e.message}"
+end
 print "a java.math.BigDecimal keeps its zeros: {price}"

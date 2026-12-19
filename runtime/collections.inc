@@ -131,6 +131,9 @@ std::string formatObject(Object *object, bool nested, std::set<Object *> &active
     if (object->kind == Object::Closure)
         return "<function>";
     if (object->kind == Object::Resource)
+        if (auto text = object->nativeResource() ? object->nativeResource()->shown() : std::nullopt)
+            return *text;
+    if (object->kind == Object::Resource)
         return "<" + object->text + ">";
     if (object->kind == Object::Box)
         return formatSlot(itemsOf(object).at(0), nested, active, depth + 1);

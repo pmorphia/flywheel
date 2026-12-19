@@ -174,7 +174,7 @@ Functions with other types (unions, bit fields, structs from included headers, c
 
 Failures become catchable `NativeError`s: C++ exceptions (with their `what()` message), Rust panics (with the panic message), and Zig error-union results (`!T`, with the error name). Crashes in native code (null pointers, aborts) end the program.
 
-`import java java.lang.Math` names a Java class rather than a source file. It works only in programs built with [`--jar`](tooling.md#jars).
+`import java java.lang.Math` names a Java class rather than a source file. It works only in programs built with [`--jar`](tooling.md#java-classes).
 
 Each module is compiled once and cached in Flywheel's cache directory (`$XDG_CACHE_HOME/flywheel` or `~/.cache/flywheel`, `%LOCALAPPDATA%\flywheel` on Windows) and recompiled when its source changes. C and C++ use the C++ compiler Flywheel was built with; Rust needs `rustc`, and Zig needs `zig` 0.12 or newer, on `PATH`. `flywheel --build` links the native code into the executable; `flywheel --check` only reads the sources.
 

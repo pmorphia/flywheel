@@ -33,7 +33,8 @@ namespace {
 thread_local uintptr_t stackLow = 0, stackHigh = 0;
 // Faults this far below the stack's end count as overflow (a large frame can skip the guard page).
 constexpr uintptr_t guardReach = 1024 * 1024;
-void stackFault(int signal, siginfo_t *info, void *) {
+struct sigaction faultBefore[2]; // the handlers of SIGSEGV and SIGBUS in a JVM
+void stackFault(int signal, siginfo_t *info, void *context) {
     auto address = reinterpret_cast<uintptr_t>(info->si_addr);
     if (stackLow && address < stackHigh && address + guardReach >= stackLow) {
         static const char message[] =
@@ -41,6 +42,12 @@ void stackFault(int signal, siginfo_t *info, void *) {
         std::fflush(stdout);
         [[maybe_unused]] auto ignored = write(2, message, sizeof message - 1);
         _exit(1);
+    }
+    // A JVM (--jar --native) handles faults of its own.
+    auto &before = faultBefore[signal == SIGBUS];
+    if (before.sa_flags & SA_SIGINFO) {
+        before.sa_sigaction(signal, info, context);
+        return;
     }
     // Not an overflow: restore the default action; the faulting instruction runs again.
     struct sigaction fallback {};
@@ -100,8 +107,8 @@ void guardStack(bool main = false) {
         action.sa_sigaction = stackFault;
         action.sa_flags = SA_SIGINFO | SA_ONSTACK;
         sigemptyset(&action.sa_mask);
-        sigaction(SIGSEGV, &action, nullptr);
-        sigaction(SIGBUS, &action, nullptr);
+        sigaction(SIGSEGV, &action, &faultBefore[0]);
+        sigaction(SIGBUS, &action, &faultBefore[1]);
     });
 }
 } // namespace

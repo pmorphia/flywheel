@@ -1447,7 +1447,7 @@ struct Server {
             if (program.javaClasses.empty())
                 compile(program, path, options);
             else // `import java`: a program for --jar
-                compileJar(program, path, "", true);
+                checkJar(program, path, options, true);
             for (auto &w : warnings)
                 if (w.loc.file.empty() || canonical(w.loc.file) == canonical(path))
                     add(w.loc.line, w.loc.column, w.what(), 2);

@@ -1,4 +1,5 @@
 #include "flywheel/frontend.hpp"
+#include "flywheel/java.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -18,6 +19,7 @@
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/Target/TargetMachine.h>
 #include <llvm/Target/TargetOptions.h>
+#include <llvm/Transforms/IPO/GlobalDCE.h>
 #include <llvm/TargetParser/Host.h>
 #include <optional>
 #include <deque>
@@ -33,6 +35,10 @@ std::string displayName(const std::string &text) {
     for (size_t i = 0; i < text.size();) {
         if (text.compare(i, 8, "$native$") == 0) {
             i += 8;
+            continue;
+        }
+        if (text.compare(i, javaPrefix.size(), javaPrefix) == 0) {
+            i += javaPrefix.size();
             continue;
         }
         if (text.compare(i, 2, "$m") == 0) {
@@ -662,7 +668,7 @@ class Compiler {
     }
     // `catch "Name"` that no error in the program can match: warn, suggesting a close name.
     void checkCatchName(const std::string &name, Location loc) {
-        if (dynamicErrorNames || name == "Error" || errorTypes.count(name) ||
+        if (java || dynamicErrorNames || name == "Error" || errorTypes.count(name) ||
             thrownNames.count(name))
             return;
         std::set<std::string> known(thrownNames.begin(), thrownNames.end());
@@ -1132,6 +1138,11 @@ class Compiler {
             }
             return out;
         }
+        if (javaObject(t)) {
+            if (!java)
+                error("import java needs --jar (flywheel --jar FILE)");
+            return t;
+        }
         if (t.numeric() || name == "bool" || name == "char" || name == "string" || name == "void" ||
             name == "element" || name == "fragment" || name == "json.value" ||
             name == "desktop.window" || name == "io.file" || name == "net.socket" ||
@@ -1190,6 +1201,207 @@ class Compiler {
     }
     llvm::ConstantInt *i64(int64_t x) {
         return b.getInt64(x);
+    }
+    // --- Jars (--jar) and Java classes (import java) ---------------------------------------
+    JarBuild *jar = nullptr;
+    std::unique_ptr<JavaClasses> java;
+    std::vector<JavaMember> javaMembers; // those the program uses; java$N calls number N
+    std::map<std::string, size_t> javaNumbers;
+    // Where each function of the program calls each runtime function.
+    std::map<std::pair<std::string, std::string>, Location> runtimeUses;
+    // Whether the program becomes bytecode: it may not use memory of its own.
+    bool portable() const {
+        return jar && !jar->native;
+    }
+    static bool javaObject(const Ty &t) {
+        return t.name.rfind(javaPrefix, 0) == 0 && !t.array();
+    }
+    static std::string javaName(const Ty &t) { // java/util/List; a string is a java/lang/String
+        auto name = nonNull(t).name;
+        return name == "string" ? "java/lang/String"
+               : name.rfind(javaPrefix, 0) == 0 ? slashes(name.substr(javaPrefix.size())) : "";
+    }
+    bool javaExtends(const Ty &from, const Ty &to) {
+        auto a = javaName(from), c = javaName(to);
+        return !a.empty() && !c.empty() &&
+               (a == c || c == "java/lang/Object" || (a[0] != '[' && c[0] != '[' && java->extends(a, c)));
+    }
+    Val javaInvoke(const JavaMember &m, std::vector<Val> args, Ty result) {
+        std::vector<llvm::Value *> values;
+        auto key = m.owner + ' ' + m.name + ' ' + m.descriptor;
+        if (!jar->native) {
+            values.push_back(frame);
+            std::string shape;
+            for (auto &a : args) {
+                values.push_back(a.v);
+                shape += a.t.object() ? 'o' : a.t.name[0];
+            }
+            // Arguments of several types can mean one member; each combination has a wrapper.
+            auto [it, added] = javaNumbers.emplace(key + ' ' + shape, javaMembers.size());
+            if (added)
+                javaMembers.push_back(m);
+            if (result.object())
+                ++tempGeneration;
+            return {call("java$" + std::to_string(it->second), ll(result), values), result};
+        }
+        // Native code passes the arguments' bits, with a letter for the type of each.
+        std::string kinds;
+        auto array = llvm::ArrayType::get(b.getInt64Ty(), std::max<size_t>(args.size(), 1));
+        llvm::IRBuilder<> start(&current->getEntryBlock(), current->getEntryBlock().begin());
+        auto space = start.CreateAlloca(array);
+        for (size_t i = 0; i < args.size(); ++i) {
+            auto &a = args[i];
+            kinds += a.t.name == "null"     ? 'O'
+                     : a.t.name == "i64"    ? 'J'
+                     : a.t.name == "float"  ? 'F'
+                     : a.t.name == "double" ? 'D'
+                     : a.t.name == "bool"   ? 'Z'
+                     : a.t.name == "char"   ? 'C'
+                                            : 'O';
+            auto v = a.v;
+            if (a.t.real())
+                v = b.CreateBitCast(b.CreateFPCast(v, b.getDoubleTy()), b.getInt64Ty());
+            else if (a.t.object())
+                v = b.CreatePtrToInt(v, b.getInt64Ty());
+            else
+                v = b.CreateZExtOrTrunc(v, b.getInt64Ty());
+            b.CreateStore(v, b.CreateConstInBoundsGEP2_64(array, space, 0, i));
+        }
+        int64_t flags = m.isStatic | m.isField << 1;
+        auto bits = call("fw_java_call", b.getInt64Ty(),
+                         {frame, b.CreateGlobalString(m.owner), b.CreateGlobalString(m.name),
+                          b.CreateGlobalString(m.descriptor), i64(flags), b.CreateGlobalString(kinds), space});
+        if (result.name == "void")
+            return {nullptr, result};
+        if (result.object()) {
+            ++tempGeneration;
+            return {b.CreateIntToPtr(bits, b.getPtrTy()), result};
+        }
+        if (result.real())
+            return {b.CreateFPCast(b.CreateBitCast(bits, b.getDoubleTy()), ll(result)), result};
+        return {b.CreateTrunc(bits, ll(result)), result};
+    }
+    // A method or constructor (<init>) of a Java class, on `object` or static.
+    Val javaCall(const std::string &cls, const std::string &name, std::optional<Val> object, Expr &e) {
+        if (!java)
+            error("import java needs --jar (flywheel --jar FILE)");
+        auto loc = e.loc;
+        std::vector<Val> args;
+        std::vector<std::string> types;
+        if (object)
+            args.push_back(*object);
+        for (size_t i = 1; i < e.args.size(); ++i) {
+            if (e.args[i]->kind == "named")
+                error("Java methods have no argument names");
+            auto v = value(*e.args[i]);
+            if (v.t.integer() && v.t.name != "i64")
+                v = convert(v, Ty{"i64"}, true);
+            if (v.t.name == "void")
+                error("this argument has no value");
+            types.push_back(v.t.object() ? nonNull(v.t).name : displayName(v.t.name) == "int" ? "i64" : v.t.name);
+            args.push_back(v);
+        }
+        location = loc;
+        auto m = java->choose(loc, cls, name, types, object.has_value());
+        return javaInvoke(m, args, Ty{name == "<init>" ? javaPrefix + dots(cls) : javaType(javaResult(m.descriptor))});
+    }
+    Val javaField(const std::string &cls, const std::string &name, std::optional<Val> object) {
+        if (!java)
+            error("import java needs --jar (flywheel --jar FILE)");
+        auto m = java->field(location, cls, name, object.has_value());
+        std::vector<Val> args;
+        if (object)
+            args.push_back(*object);
+        return javaInvoke(m, args, Ty{javaType(m.descriptor)});
+    }
+    // The functions that Java code can call by name: those of the program's own files.
+    std::vector<JarFunction> jarFunctions() {
+        std::vector<JarFunction> out;
+        auto real = [](const std::string &file) {
+            std::error_code error;
+            return std::filesystem::weakly_canonical(std::filesystem::path(file), error);
+        };
+        auto mainPath = real(mainFileName);
+        for (auto &f : p.functions) {
+            auto it = functions.find(f.name);
+            if (it == functions.end() || !it->second.done || !it->second.function || !f.foreign.empty() ||
+                f.name.find('.') != std::string::npos ||
+                std::filesystem::path(f.loc.file).generic_string().rfind("/<flywheel>/", 0) == 0)
+                continue;
+            JarFunction exported;
+            exported.symbol = it->second.function->getName().str();
+            exported.name = displayName(f.name);
+            if (!f.loc.file.empty() && real(f.loc.file) != mainPath)
+                exported.name = std::filesystem::path(f.loc.file).stem().string() + "$" + exported.name;
+            if (exported.name.find_first_of(".;[/<>") != std::string::npos)
+                continue;
+            for (auto &param : f.params)
+                exported.parameters.push_back(type(param.type).name);
+            exported.result = it->second.result.name;
+            auto crosses = [](const std::string &t) {
+                return t == "void" || t == "i64" || t == "float" || t == "double" || t == "bool" || t == "string" ||
+                       t == "string?" || javaObject(Ty{t});
+            };
+            if (crosses(exported.result) &&
+                std::all_of(exported.parameters.begin(), exported.parameters.end(), crosses)) {
+                it->second.function->setLinkage(llvm::GlobalValue::ExternalLinkage);
+                out.push_back(std::move(exported));
+            }
+        }
+        return out;
+    }
+    // A portable jar has the Java runtime only. What the program does not use is dropped first.
+    void checkPortable() {
+        llvm::LoopAnalysisManager lam;
+        llvm::FunctionAnalysisManager fam;
+        llvm::CGSCCAnalysisManager cgam;
+        llvm::ModuleAnalysisManager mam;
+        llvm::PassBuilder pb;
+        pb.registerModuleAnalyses(mam);
+        pb.registerCGSCCAnalyses(cgam);
+        pb.registerFunctionAnalyses(fam);
+        pb.registerLoopAnalyses(lam);
+        pb.crossRegisterProxies(lam, fam, cgam, mam);
+        llvm::GlobalDCEPass().run(module, mam);
+        for (auto &f : module) {
+            auto name = f.getName().str();
+            if (!f.isDeclaration() || f.isIntrinsic() || name.rfind("java$", 0) == 0 || jar->portable(name))
+                continue;
+            Location where{1, 1, mainFileName};
+            bool foreign = std::any_of(p.functions.begin(), p.functions.end(), [&](auto &g) { return g.foreign == name; });
+            if (foreign)
+                for (auto kind : {"c", "cpp", "rust", "zig"})
+                    if (auto it = p.importLocations.find(kind); it != p.importLocations.end()) {
+                        where = it->second;
+                        break;
+                    }
+            for (auto user : f.users())
+                if (auto c = llvm::dyn_cast<llvm::CallInst>(user); c && !foreign)
+                    if (auto it = runtimeUses.find({name, c->getFunction()->getName().str()}); it != runtimeUses.end()) {
+                        where = it->second;
+                        break;
+                    }
+            auto starts = [&](const char *prefix) { return name.rfind(prefix, 0) == 0; };
+            std::string what = starts("fw_desktop") ? "a desktop window"
+                               : starts("fw_sqlite") ? "the sqlite module"
+                               : starts("fw_ffi") || starts("fw_flat") ? "the ffi module"
+                               : starts("fw_") && !starts("fw_foreign") && !foreign ? "this (" + name + ")"
+                                                                        : "an import of native code";
+            throw Error(where, what + " needs native code in the jar; use --jar --native (flywheel -jn FILE)");
+        }
+    }
+    // --jar --native: the JVM calls this when it loads the program's library.
+    void jarLoader() {
+        auto loader = llvm::Function::Create(
+            llvm::FunctionType::get(b.getInt32Ty(), {b.getPtrTy(), b.getPtrTy()}, false),
+            llvm::GlobalValue::ExternalLinkage, "JNI_OnLoad", module);
+        if (llvm::Triple(module.getTargetTriple()).isOSWindows())
+            loader->setDLLStorageClass(llvm::GlobalValue::DLLExportStorageClass);
+        llvm::IRBuilder<> body(llvm::BasicBlock::Create(ctx, "entry", loader));
+        auto load = module.getOrInsertFunction(
+            "fw_java_load", llvm::FunctionType::get(b.getInt32Ty(), {b.getPtrTy(), b.getPtrTy(), b.getPtrTy()}, false));
+        body.CreateRet(body.CreateCall(load, {loader->getArg(0), body.CreateGlobalString(jar->launcher),
+                                              module.getFunction("main")}));
     }
     // A constant naming the current location for the traceback (FwTraceSite in the runtime).
     llvm::Constant *traceSite() {
@@ -1360,6 +1572,8 @@ end
             types.push_back(a->getType());
         auto f = module.getOrInsertFunction(name, llvm::FunctionType::get(result, types, false));
         auto resultValue = b.CreateCall(f, args);
+        if (jar)
+            runtimeUses.emplace(std::make_pair(name, current->getName().str()), location);
         static const std::set<std::string> safe = {
             "fw_frame",         "fw_drop",          "fw_root",          "fw_sweep",
             "fw_store",         "fw_retain",        "fw_adopt",         "fw_keep",
@@ -1450,6 +1664,8 @@ end
             return literal(FW_VERSION_NUMBER);
         if (name == "__impl__")
             return literal("flywheel");
+        if (portable() && (name == "__os__" || name == "__arch__"))
+            return Val{objectCall("fw_platform", {frame, i64(name == "__arch__")}), Ty{"string"}};
         if (name == "__os__") {
 #if defined(_WIN32)
             return literal("windows");
@@ -1550,6 +1766,9 @@ end
         if (explicit_ && x.t.name == "bool" && to.numeric())
             return convert({b.CreateZExt(x.v, b.getInt8Ty()), Ty{"u8"}}, to, true);
         if (to.name == "Error" && errorTypes.count(x.t.name))
+            return {x.v, to};
+        if (javaObject(to) && (to.nullable() || !x.t.nullable()) &&
+            (javaObject(x.t) || nonNull(x.t).name == "string") && javaExtends(x.t, to))
             return {x.v, to};
         if (x.t.name == "null" && to.nullable())
             return {x.v, to};
@@ -2089,7 +2308,7 @@ end
         return t.structure() || primitive(t);
     }
     bool flatArray(Ty t) {
-        return t.array() && flatItem(t.item());
+        return !portable() && t.array() && flatItem(t.item());
     }
     std::map<std::string, llvm::Constant *> flatLayouts;
     int64_t flatFieldKind(Ty t) {
@@ -2203,7 +2422,7 @@ end
     }
     // The length of a collection; a flat array's is read in place.
     llvm::Value *lengthOf(Val x) {
-        if (!x.t.array())
+        if (!x.t.array() || portable())
             return call("fw_length", b.getInt64Ty(), {x.v});
         auto fast = llvm::BasicBlock::Create(ctx, "length.flat", current);
         auto slow = llvm::BasicBlock::Create(ctx, "length.slots", current);
@@ -2528,6 +2747,12 @@ end
         }
         if ((op == "==" || op == "!=") && a.t.structure() && a.t == c.t) {
             auto eq = structEqual(a, c);
+            return {op == "==" ? eq : b.CreateNot(eq), Ty{"bool"}};
+        }
+        if ((op == "==" || op == "!=") && (javaObject(a.t) || javaObject(c.t)) && a.t.name != "null" &&
+            c.t.name != "null" && (javaExtends(a.t, c.t) || javaExtends(c.t, a.t))) {
+            // Java objects are equal when equals() says so.
+            auto eq = b.CreateICmpNE(call(jar->native ? "fw_java_equal" : "fw_equal", b.getInt64Ty(), {a.v, c.v}), i64(0));
             return {op == "==" ? eq : b.CreateNot(eq), Ty{"bool"}};
         }
         if ((op == "==" || op == "!=") && a.t.object() && c.t.object()) {
@@ -3496,8 +3721,10 @@ end
     }
 
   public:
-    Compiler(Program &program, const std::string &file, bool web = false)
-        : p(program), module(file, ctx), b(ctx) {
+    Compiler(Program &program, const std::string &file, bool web = false, JarBuild *jarBuild = nullptr)
+        : p(program), module(file, ctx), b(ctx), jar(jarBuild) {
+        if (jar && !p.javaClasses.empty())
+            java = std::make_unique<JavaClasses>(p.javaClasses, jar->classpath);
         mainFileName = file;
         llvm::InitializeNativeTarget();
         llvm::InitializeNativeTargetAsmPrinter();
@@ -4077,12 +4304,19 @@ end
             dib->finalize();
         if (llvm::verifyModule(module, &llvm::errs()))
             throw std::runtime_error("internal error: LLVM verification failed");
+        if (portable()) {
+            auto exported = jarFunctions();
+            checkPortable();
+            if (opts.entry != "check")
+                jar->emit(module, javaMembers, exported);
+        } else if (jar && opts.entry != "check")
+            jarLoader();
         if (opts.hot) {
             hotTransform(*opts.hot);
             if (llvm::verifyModule(module, &llvm::errs()))
                 throw std::runtime_error("internal error: LLVM verification failed (hot reload)");
         }
-        if (opts.optimization) {
+        if (opts.optimization && !portable()) {
             llvm::PassBuilder pb(machine.get());
             llvm::LoopAnalysisManager lam;
             llvm::FunctionAnalysisManager fam;
@@ -4395,7 +4629,7 @@ Val Compiler::valueOf(Expr &e, Ty expected) {
         }
         return {objectCall("fw_build_end", {frame}), Ty{"string"}};
     }
-    if (e.kind == "name") {
+    if (e.kind == "name" && !javaObject(Ty{e.text})) {
         if (auto v = lookup(e.text))
             return load(*v);
         if (p.imports.count(e.text))
@@ -4458,6 +4692,10 @@ Val Compiler::valueOf(Expr &e, Ty expected) {
         return matchExpression(e, expected);
     if (e.kind == "spawn")
         return spawnTask(e);
+    if (e.kind == "name" && javaObject(Ty{e.text}))
+        error("'" + displayName(e.text) + "' is a Java class; call it with () to construct an object");
+    if (e.kind == "member" && e.args[0]->kind == "name" && javaObject(Ty{e.args[0]->text}))
+        return javaField(javaName(Ty{e.args[0]->text}), e.text, std::nullopt);
     if (e.kind == "member") {
         auto obj = unwrap(value(*e.args[0]));
         location = e.loc; // diagnostics point at the member, not the receiver's defaults
@@ -4468,6 +4706,8 @@ Val Compiler::valueOf(Expr &e, Ty expected) {
                 return stringify(obj);
             error("enum values have .name and .value");
         }
+        if (javaObject(obj.t))
+            return javaField(javaName(obj.t), e.text, obj);
         if (obj.t.name == "module:math") {
             static const std::map<std::string, double> constants = {
                 {"PI", 3.141592653589793},
@@ -5403,6 +5643,10 @@ Val Compiler::invoke(Expr &e, Ty expected) {
         }
         error("enum " + displayName(en.name) + " supports values() and from_name(text)");
     }
+    if (callee.kind == "name" && javaObject(Ty{callee.text}))
+        return javaCall(javaName(Ty{callee.text}), "<init>", std::nullopt, e);
+    if (callee.kind == "member" && callee.args[0]->kind == "name" && javaObject(Ty{callee.args[0]->text}))
+        return javaCall(javaName(Ty{callee.args[0]->text}), callee.text, std::nullopt, e);
     if (callee.kind != "name" && callee.kind != "member") {
         auto function = value(callee);
         if (!function.t.function())
@@ -5454,6 +5698,8 @@ Val Compiler::invoke(Expr &e, Ty expected) {
     if (name.empty() && callee.kind == "member" &&
         !(callee.args[0]->kind == "name" && callee.args[0]->text == "Result")) {
         receiverValue = value(*callee.args[0]);
+        if (javaObject(receiverValue.t))
+            return javaCall(javaName(receiverValue.t), callee.text, unwrap(receiverValue), e);
         if (receiverValue.t.nullable() &&
             classes.count(receiverValue.t.name.substr(0, receiverValue.t.name.size() - 1)))
             receiverValue = unwrap(receiverValue);
@@ -5671,6 +5917,8 @@ Val Compiler::invoke(Expr &e, Ty expected) {
             if (e.args.size() != 1)
                 error("pop expects no arguments");
             auto t = obj.t.item();
+            if (t.structure() && portable())
+                return {unboxStruct(b, objectCall("fw_array_pop_object", {frame, obj.v}), t), t};
             if (t.structure())
                 return flatPop(obj, t, [&]() -> Val {
                     return {unboxStruct(b, objectCall("fw_array_pop_object", {frame, obj.v}), t), t};
@@ -9564,6 +9812,18 @@ Val Compiler::typeTest(Expr &e) {
     auto target = nonNull(t);
     bool classValue = classes.count(base.name) > 0 && !base.structure(),
          classTarget = classes.count(target.name) > 0 && !target.structure();
+    if (javaObject(x.t) && !javaName(target).empty()) {
+        // As in Java, null is an instance of nothing.
+        Ty object{javaPrefix + "java.lang.Object"};
+        JavaMember m{"java/lang/Object", "<is>", "L" + javaName(target) + ";"};
+        if (e.kind == "is")
+            return javaInvoke(m, {{x.v, object}}, Ty{"bool"});
+        if (t.nullable())
+            m.name = "<try>";
+        else
+            m.name = "<cast>";
+        return javaInvoke(m, {{x.v, object}}, t);
+    }
     if (e.kind == "is") {
         if (!classTarget) {
             // Non-class types are known statically; for nullable values `x is T` tests presence.
@@ -10289,7 +10549,7 @@ Ty Compiler::lambdaBody(Function &f, const std::vector<Ty> &params, Ty result, b
 }
 } // namespace
 void compile(Program &p, const std::string &filename, const Options &options) {
-    Compiler c(p, filename, options.web);
+    Compiler c(p, filename, options.web, options.jar);
     c.run(options);
 }
 } // namespace fw

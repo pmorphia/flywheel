@@ -2,7 +2,7 @@
 
 A C++20 compiler that turns Flywheel source into LLVM IR, native object files, and executables. Native markup and components become compiled element construction with escaped HTML serialization. Programs require neither Python nor a runtime interpreter.
 
-Flywheel is currently in its **beta** phase: version **2.36 (beta-36)** (`flywheel --version`).
+Flywheel is currently in its **beta** phase: version **2.37 (beta-37)** (`flywheel --version`).
 
 ## Why Flywheel
 
@@ -28,6 +28,7 @@ ctest --test-dir build --output-on-failure
 |---|---|---|---|
 | Build | CMake 3.24+, C++20 compiler, LLVM 21–23 dev libraries | Same, with the Xcode Command Line Tools and LLVM from Homebrew (`-DLLVM_DIR="$(brew --prefix llvm)/lib/cmake/llvm"`) | Same, from an x64 Visual Studio developer shell with an MSVC build of LLVM |
 | `flywheel --build` | System linker and C++ runtime (mold/lld used if found); running a program needs none | System linker (Xcode Command Line Tools) | MSVC linker |
+| `flywheel --jar` (optional) | A JDK 17 or newer when Flywheel is built (`JAVA_HOME` or `PATH`) | Same | Same |
 | Desktop windows (optional) | GTK + WebKitGTK dev packages, e.g. `libgtk-3-dev libwebkit2gtk-4.1-dev` | Downloaded at build time; uses the system WKWebView | Downloaded at build time; users need the WebView2 runtime |
 
 SQLite 3.54.1 and Mbed TLS 4.1.1 (HTTPS) are compiled into the runtime, so programs need no system SQLite or OpenSSL. Configuring downloads them once from pinned, hash-checked releases; for an offline build, set `FETCHCONTENT_SOURCE_DIR_SQLITE` and `FETCHCONTENT_SOURCE_DIR_MBEDTLS` to extracted copies. The HTTPS client trusts the system's root certificates (the Windows store, `/etc/ssl/cert.pem` on macOS, or the distribution's CA bundle on Linux). Python 3 is optional and only runs the test suite. See [desktop windows](docs/desktop.md) for backend options.
@@ -45,6 +46,7 @@ build/flywheel --export report.fw report.html # write the value the file returns
 build/flywheel --debug app.fw                # print the returned value and run time
 build/flywheel -x 'print 6 * 7'              # run code given on the command line
 build/flywheel https://example.com/hello.fw  # or ssh://, sftp://, file://, ...
+build/flywheel --jar app.fw                  # app.jar, for java -jar; -jn puts native code in it
 build/flywheel --build -g app.fw -o app      # DWARF lines and locals for gdb/lldb
 build/flywheel --race app.fw                 # stop on data races between threads
 build/flywheel --test --coverage             # run test_*.fw / *_test.fw files, report lines
@@ -55,7 +57,7 @@ build/flywheel --lsp                         # language server for editors
 build/flywheel main.fw -dvust                # update, print the version, then test, show, and serve main.fw
 ```
 
-Every command is a flag, and short flags combine (`-dvust` is `-d -v -u -s -t`). Running compiles and executes the program, returning its exit status; a top-level `return 3` ends the program with status 3. `--desktop` and `--serve` (alone or together) run a program whose top level returns an element or fragment, and show it in a native window or serve it over HTTP ([details](docs/tooling.md#pages-desktop-and-serve)). `--export` writes the value a program returns at top level (any value: text, markup, or JSON) to a file, and `--debug` prints it with the run time. Source files can be URLs (`https`, `http`, `ftp`, `ftps`, `sftp`, `ssh`, `scp`, `file`), and `-x CODE` runs code instead of a file. `--check` runs the front end and verifies generated LLVM IR without linking. `--web` (`-w`) builds a program for the browser (WebAssembly through Emscripten, with a page to open it in; [details](docs/web.md)), Aperture games included. `--jar` (`-j`, experimental) compiles a subset of the language to Java bytecode in a `.jar` for Fabric Loader ([details](docs/tooling.md#jars)). Optimization levels `-O0` through `-O3` are accepted. Uncaught errors print a colored traceback with the source line and failing columns of every call, and `flywheel --error FILE` (`-E`) prints the last error a file stopped with again ([details](docs/tooling.md#errors-and-tracebacks)). `flywheel --selftest` runs the compiler's own regression suite. See [tooling](docs/tooling.md).
+Every command is a flag, and short flags combine (`-dvust` is `-d -v -u -s -t`). Running compiles and executes the program, returning its exit status; a top-level `return 3` ends the program with status 3. `--desktop` and `--serve` (alone or together) run a program whose top level returns an element or fragment, and show it in a native window or serve it over HTTP ([details](docs/tooling.md#pages-desktop-and-serve)). `--export` writes the value a program returns at top level (any value: text, markup, or JSON) to a file, and `--debug` prints it with the run time. Source files can be URLs (`https`, `http`, `ftp`, `ftps`, `sftp`, `ssh`, `scp`, `file`), and `-x CODE` runs code instead of a file. `--check` runs the front end and verifies generated LLVM IR without linking. `--web` (`-w`) builds a program for the browser (WebAssembly through Emscripten, with a page to open it in; [details](docs/web.md)), Aperture games included. `--jar` (`-j`) compiles a program to Java bytecode in a `.jar` that runs anywhere with `java -jar`, and can use Java classes; `--jar --native` (`-jn`) puts native code in the jar instead ([details](docs/tooling.md#jars)). Optimization levels `-O0` through `-O3` are accepted. Uncaught errors print a colored traceback with the source line and failing columns of every call, and `flywheel --error FILE` (`-E`) prints the last error a file stopped with again ([details](docs/tooling.md#errors-and-tracebacks)). `flywheel --self-test` runs the compiler's own regression suite. See [tooling](docs/tooling.md).
 
 ## A tour
 

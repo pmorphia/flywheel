@@ -3506,7 +3506,7 @@ class CompilerTests(unittest.TestCase):
         self.root = Path(self.directory.name)
         self.source = self.root / "case.fly"
 
-    def command(self, *args):
+    def command(self, *args, timeout=45):
         return subprocess.run(
             [COMPILER, *map(str, args)],
             cwd=self.root,
@@ -3514,7 +3514,7 @@ class CompilerTests(unittest.TestCase):
             capture_output=True,
             text=True,
             encoding="utf-8",
-            timeout=45,
+            timeout=timeout,
         )
 
     def test_native_programs(self):
@@ -3759,132 +3759,195 @@ print count2
     }
     # One unsupported or wrong program per line of the message, with where it is reported.
     JAR_ERRORS = [
-        ("var a = [1]", "1:9", "an array is not supported with --jar yet"),
-        ("print 1\nclass A\n    int x\nend", "2:7", "the class 'A' is not supported with --jar yet"),
-        ("import math\nprint math.pi", "1:8", "the module 'math' is not supported with --jar yet"),
-        ("import c native\n", "1:", ""),
-        ("var f = function(int x) => x", "1:9", "a lambda is not supported with --jar yet"),
-        ("try\n    print 1\ncatch e\n    print 2\nend", "1:1", "'try' is not supported"),
-        ("for c in \"abc\" do\nend", "1:10", "'for' over anything but a range is not supported"),
-        ("print \"{1.5:.2f}\"", "1:7", "a format spec is not supported"),
-        ("string? s = null", "1:", "is not supported with --jar yet"),
-        ("function f(int[] a)\nend", "1:12", "the type 'int[]' is not supported"),
-        ("var s = \"a\".upper()", "1:", "the method 'upper' is not supported"),
-        ("import csv\nprint csv.parse(\"a\")", "2:", "the library function 'parse' is not supported"),
-        ("int x = 1.5", "1:9", "cannot implicitly convert double to int"),
-        ("var x = 1\ndouble d = x", "2:12", "cannot implicitly convert int to double"),
-        ("const x = 1\nx = 2", "2:1", "cannot assign to const 'x'"),
-        ("print y", "1:7", "undeclared identifier 'y'"),
-        ("function f(int a) returns int\n    if a > 1 do\n        return 1\n    end\nend", "1:1",
-         "must return on all paths"),
+        ("import sqlite\nvar d = sqlite.open(\":memory:\")", "2:", "the sqlite module needs native code in the jar"),
+        ("import ffi\nprint ffi.open(\"m\")", "2:", "the ffi module needs native code in the jar"),
+        ("import c \"native.c\"\nprint native.one()", "1:", "an import of native code needs native code in the jar"),
         ("import java no.such.Thing\nprint 1", "1:", "Java class 'no.such.Thing' not found"),
         ("import java java.lang.Math\nprint Math.nope(1)", "2:", "has no public static method 'nope'"),
         ("import java java.lang.Math\nprint Math.max(true, 1)", "2:", "no java.lang.Math.max fits (bool, int)"),
-        ("import java java.util.ArrayList\nvar a = ArrayList()\na.clear()", "3:",
-         "calling a method of a Java object ('clear') is not supported"),
+        ("import java java.util.ArrayList\nArrayList().add([1])", "2:", "fits (int[])"),
         ("import java java.util.AbstractList\nvar a = AbstractList()", "2:", "is abstract"),
+        ("import java java.util.ArrayList\nprint ArrayList.size()", "2:", "is an instance method; call it on an object"),
+        ("import java java.util.ArrayList\nprint ArrayList", "2:", "'java.util.ArrayList' is a Java class; call it with ()"),
+        ("import java java.awt.Point\nprint Point(1, 2).nope", "2:", "has no public field 'nope'"),
     ]
+    JAR_JAVA = """import shapes
+import java java.util.ArrayList
+import java java.util.List
+import java java.lang.Math
+import java java.lang.Integer
+import java java.lang.Object as Any
+import java java.lang.System
+import java java.awt.Point
+var xs = ArrayList()
+xs.add("a")
+xs.add(5)
+xs.add(2.5)
+xs.add(true)
+List some = xs.subList(0, 2)
+print xs, xs.size(), some, some == xs.subList(0, 2), some == xs, string(some)
+print Math.max(3, 4), Math.abs(-2.5), Math.abs(-2), Math.PI, Integer.MAX_VALUE, shapes.parse("12345678901234567890"), shapes.made
+string? missing = System.getenv("FLYWHEEL_NOT_SET")
+print missing == null, missing otherwise "none"
+for code in [function() => string(xs.get(99)), function() => string(Integer.parseInt("zz")), function() => string(Integer.parseInt("1"))] do
+    try
+        print code()
+    catch Error e
+        print e.name, e.message
+    end
+end
+try
+    print Integer.toHexString(4294967296)
+catch "ArithmeticException" e
+    print e.message
+end
+var p = Point(3, 4)
+p.translate(1, 1)
+print p.x, p.getY(), p
+Any first = xs.get(0)
+print first is string, first is Integer, first as string, (first as Integer?) == null
+try
+    print first as Integer
+catch "ClassCastException" e
+    print "no"
+end
+List[] lists = [xs, ArrayList()]
+map<string, Point> points = {"p": p}
+print lists.length, lists[1].isEmpty(), points["p"].x
+function size(List l) returns int
+    return l.size()
+end
+var t = spawn size(xs)
+print t.join()
+"""
+    JAR_JAVA_OUTPUT = """[a, 5, 2.5, true] 4 [a, 5] true false [a, 5]
+4 2.5 2 3.14159265358979 2147483647 12345678901234567890 1
+true none
+IndexOutOfBoundsException Index 99 out of bounds for length 4
+NumberFormatException For input string: "zz"
+1
+integer overflow
+4 5 java.awt.Point[x=4,y=5]
+true false a true
+no
+2 true 4
+4
+"""
 
     def test_jar(self):
-        # flywheel --jar: Java bytecode, run under stubs of the loader's interface and slf4j.
+        # flywheel --jar: Java bytecode, and with --native a native library, run by java -jar.
         from concurrent.futures import ThreadPoolExecutor
 
         java, javac, javap = (shutil.which(t) for t in ("java", "javac", "javap"))
         if not (java and javac and javap):
             self.skipTest("a JDK is not installed")
         version = re.search(r"javac (\d+)", subprocess.run([javac, "-version"], capture_output=True, text=True).stdout)
-        if not version or int(version[1]) < 21:
-            self.skipTest("the jars need Java 21")
-        here = Path(__file__).resolve().parent
-        classes = self.root / "harness"
-        built = subprocess.run(
-            [javac, "-encoding", "UTF-8", "-d", str(classes), *map(str, sorted((here / "jar").rglob("*.java")))],
-            capture_output=True, text=True, timeout=120,
-        )
-        self.assertEqual(built.returncode, 0, built.stderr)
+        if not version or int(version[1]) < 17:
+            self.skipTest("the jars need Java 17")
 
-        def run(*jars):
-            result = subprocess.run(
-                [java, "-cp", str(classes), "Harness", *map(str, jars)],
-                capture_output=True, text=True, encoding="utf-8", timeout=120,
-            )
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            return result.stdout
+        def run(jar, *arguments, cwd=None, env=None):
+            return subprocess.run([java, "-Xverify:all", "-jar", str(jar), *arguments], capture_output=True, text=True,
+                                  encoding="utf-8", timeout=180, cwd=cwd, env=env, stdin=subprocess.DEVNULL)
 
-        def build(name, text):
+        def build(name, text, *flags):
             source = self.root / f"{name}.fw"
             source.write_text(text, encoding="utf-8")
-            return self.command("--jar", source, "-o", self.root / f"{name}.jar")
+            return self.command("--jar", *flags, source, "-o", self.root / f"{name}.jar", timeout=180)
 
-        for name, text in self.JAR_SAME.items():
+        # The suite's programs print the same from a jar. Those that need native code say so.
+        programs = {**{f"same_{k}": (v, None) for k, v in self.JAR_SAME.items()}, **POSITIVE}
+        needsNative = {"sqlite_bundled", "ffi_libc_libm", "desktop_values", "desktop_invalid_values",
+                       "bare_desktop_constructors", "first_class_methods_and_constructors"}
+
+        def same(item):
+            name, (text, expected) = item
+            here = self.root / "same" / name
+            here.mkdir(parents=True)
+            source = here / "case.fw"
+            source.write_text(text, encoding="utf-8")
+            built = self.command("--jar", source, "-o", here / "case.jar", timeout=180)
+            if expected is None:
+                native = self.command(source)
+                expected = native.stdout
+            return name, expected, built, run(here / "case.jar", cwd=here) if built.returncode == 0 else None
+
+        with ThreadPoolExecutor(os.cpu_count() or 2) as pool:
+            for name, expected, built, ran in pool.map(same, programs.items()):
+                with self.subTest(name):
+                    if name in needsNative:
+                        self.assertEqual(built.returncode, 1)
+                        self.assertIn("use --jar --native", built.stderr)
+                    else:
+                        self.assertEqual(built.returncode, 0, built.stderr)
+                        self.assertEqual((ran.returncode, ran.stdout), (0, expected), ran.stderr)
+
+        # Errors have the same tracebacks, and arguments and exit statuses pass through.
+        failing = "import os\nfunction f(int n) returns int\n    return 1 // n\nend\nprint __file__, __dir__, os.args()\nif os.args().length == 1 do\n    os.exit(7)\nend\nprint f(0)\n"
+        for name, flags in (("portable", ()), ("native", ("--native",))):
             with self.subTest(name):
-                result = build(name, text)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                native = self.command(self.root / f"{name}.fw")
-                self.assertEqual(native.returncode, 0, native.stderr)
-                self.assertEqual(run(self.root / f"{name}.jar").replace(f"[{name}] ", ""), native.stdout)
+                self.assertEqual(build(name, failing, *flags).returncode, 0)
+                jar = self.root / f"{name}.jar"
+                place = f"{jar.resolve().as_posix()} {jar.resolve().parent.as_posix()}"
+                result = run(jar, "é")
+                self.assertEqual((result.returncode, result.stdout), (7, f'{place} ["é"]\n'), result.stderr)
+                result = run(jar, cwd=self.root)
+                expected = self.command(self.root / f"{name}.fw")
+                self.assertEqual((result.returncode, result.stdout), (1, f"{place} []\n"))
+                self.assertEqual(result.stderr, expected.stderr)
 
-        # The example, with its settings file, an imported module, and the class file itself.
-        hello = self.root / "hello.jar"
-        result = self.command("-j", here.parent / "examples" / "jar" / "hello.fw", "-o", hello)
+        # Java classes, in both kinds of jar.
+        (self.root / "shapes.fw").write_text(
+            "import java java.math.BigInteger\nint made = 0\n"
+            "function parse(string s) returns BigInteger\n    made += 1\n    return BigInteger(s)\nend\n",
+            encoding="utf-8")
+        for name, flags in (("interop", ()), ("interop_native", ("-n",))):
+            with self.subTest(name):
+                result = build(name, self.JAR_JAVA, *flags)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                result = run(self.root / f"{name}.jar")
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, self.JAR_JAVA_OUTPUT, ""))
+
+        # What only native code can do.
+        (self.root / "native.c").write_text("int one(void) { return 1; }\n", encoding="utf-8")
+        result = build("all", 'import c "native.c"\nimport sqlite\nvar d = sqlite.open(":memory:")\n'
+                       'd.execute("create table t (x)")\nprint native.one(), d.query("select count(*) as n from t")\n', "-n")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(
-            run(hello).replace("[hello-flywheel] ", ""),
-            "Hello from Flywheel!!!\n27 reaches 1 in 111 steps\n"
+        result = run(self.root / "all.jar")
+        self.assertEqual((result.returncode, result.stderr, result.stdout[:2]), (0, "", "1 "))
+
+        # The example, with its settings file; and Java code that calls a program.
+        hello = self.root / "hello.jar"
+        result = self.command("-j", Path(__file__).resolve().parent.parent / "examples" / "jar" / "hello.fw", "-o", hello)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = run(hello)
+        self.assertEqual((result.returncode, result.stdout),
+            (0, "Hello from Flywheel!!!\n27 reaches 1 in 111 steps\n"
             "the larger of 3 and 7 is 7, and 2 to the 0.5 is 1.4142135623731\n"
-            "a java.math.BigDecimal keeps its zeros: 1.10\n",
-        )
-        dump = subprocess.run(
-            [javap, "-v", "-cp", str(hello), "hello_flywheel.Main"],
-            capture_output=True, text=True, encoding="utf-8", timeout=60,
-        ).stdout
-        for part in ("major version: 50", "net/fabricmc/api/ModInitializer", "public void onInitialize()",
-                     "public static long collatz(long);", "LineNumberTable", 'SourceFile: "hello.fw"'):
-            self.assertIn(part, dump)
+            "Ada paid 1.10\nGrace paid 3.30\nJava says: For input string: \"three\"\n"
+            "a java.math.BigDecimal keeps its zeros: 1.10\n"), result.stderr)
         with zipfile.ZipFile(hello) as jar:
             self.assertIsNone(jar.testzip())
-            info = json.loads(jar.read("fabric.mod.json"))
-        self.assertEqual(
-            (info["id"], info["version"], info["entrypoints"]),
-            ("hello-flywheel", "1.0.0", {"main": ["hello_flywheel.Main"]}),
-        )
-
-        # Modules: a Java class is a name of the module that imports it. Overloads, narrowing,
-        # boxing, discarded results, subclasses, and errors raised while running.
-        (self.root / "shapes.fw").write_text(
-            "import java java.math.BigInteger\nimport java java.lang.Integer\nint made = 0\n"
-            "function parse(string s) returns BigInteger\n    made += 1\n    return BigInteger(s)\nend\n"
-            "function hex(int n) returns string\n    return Integer.toHexString(n)\nend\n",
-            encoding="utf-8",
-        )
-        result = build("interop",
-            "import shapes\nimport java java.lang.String as JavaString\nimport java java.util.Objects\n"
-            "import java java.lang.Thread\nimport java java.lang.Math\nimport java java.lang.Character\n"
-            "function show(shapes.BigInteger n) returns string\n    return \"<{n}>\"\nend\n"
-            "print show(shapes.parse(\"123456789012345678901\")), shapes.hex(255), shapes.made\n"
-            "print JavaString.valueOf(true), Objects.hashCode(5), Math.abs(-2.5), Math.abs(-2)\n"
-            "Math.max(1, 2)\nThread.sleep 1\nprint Objects.equals(shapes.parse(\"1\"), shapes.parse(\"1\"))\n"
-            "print shapes.hex(4294967296)\n")
+            manifest = jar.read("META-INF/MANIFEST.MF").decode()
+            self.assertIn("Main-Class: hello_flywheel.Main\r\n", manifest)
+            self.assertIn("Implementation-Version: 1.0.0\r\n", manifest)
+        (self.root / "Use.java").write_text(
+            "public class Use { public static void main(String[] a) {\n"
+            "    hello_flywheel.Main.start(new String[0]);\n"
+            '    System.out.println(hello_flywheel.Main.greeting("Java", 2) + hello_flywheel.Main.collatz(6));\n'
+            "    try { hello_flywheel.Main.collatz(-9223372036854775807L); } catch (RuntimeException e) {\n"
+            '        System.out.println(e.getMessage()); }\n} }\n', encoding="utf-8")
+        built = subprocess.run([javac, "-cp", str(hello), "-d", str(self.root), str(self.root / "Use.java")],
+                               capture_output=True, text=True, timeout=120)
+        self.assertEqual(built.returncode, 0, built.stderr)
+        result = subprocess.run([java, "-cp", os.pathsep.join((str(hello), str(self.root))), "Use"],
+                                capture_output=True, text=True, encoding="utf-8", timeout=120)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(
-            run(self.root / "interop.jar").replace("[interop] ", ""),
-            "<123456789012345678901> ff 1\ntrue 5 2.5 2\ntrue\njava.lang.ArithmeticException: integer overflow\n",
-        )
-        for name, text in (("over", "var x = 9223372036854775807\nx += 1"), ("zero", "var z = 0\nprint 1 // z"),
-                           ("cast", "print int(1e30)"), ("power", "print 2 ** 64")):
-            self.assertEqual(build(name, text).returncode, 0)
-        self.assertEqual(
-            run(*(self.root / f"{n}.jar" for n in ("over", "zero", "cast", "power"))),
-            "java.lang.ArithmeticException: long overflow\njava.lang.ArithmeticException: / by zero\n"
-            "java.lang.ArithmeticException: floating to integer cast out of range\n"
-            "java.lang.ArithmeticException: long overflow\n",
-        )
+        self.assertEqual(result.stdout.splitlines()[-2:], ["Hello from Java!!8", "NumericError: integer overflow"])
 
         def rejected(case):
             number, (text, where, message) = case
             return text, where, message, build(f"bad{number}", text)
 
-        (self.root / "native.c").write_text("int one(void) { return 1; }\n", encoding="utf-8")
         with ThreadPoolExecutor(4) as pool:
             for text, where, message, result in pool.map(rejected, enumerate(self.JAR_ERRORS)):
                 with self.subTest(text):
@@ -3903,7 +3966,8 @@ print count2
             self.assertIn("jar.cw:3", result.stderr)
         (self.root / "jar.cw").write_text("# Jar\n\n> id = fine\n\n# Other\n\n> colour = red\n", encoding="utf-8")
         self.assertEqual(self.command("--jar", "--check", self.source).returncode, 0)
-        self.assertEqual(self.command("--jar", "--run", self.source).returncode, 2)
+        for flags in (["--jar", "--run"], ["--jar", "--race"], ["--jar", "-O2"], ["--native"], ["--new"], ["--selftest"]):
+            self.assertEqual(self.command(*flags, self.source).returncode, 2, flags)
         self.source.write_text("import java java.lang.Math\nprint Math.max(1, 2)\n", encoding="utf-8")
         result = self.command(self.source)
         self.assertEqual(result.returncode, 1)

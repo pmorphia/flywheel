@@ -323,6 +323,11 @@ std::filesystem::path &programInvocation() {
     return invocation;
 }
 // Absolute path of the running executable, found once.
+// The jar a `--jar --native` program came in, which stands for its executable.
+std::filesystem::path &jarFile() {
+    static std::filesystem::path path;
+    return path;
+}
 const std::filesystem::path &executablePath() {
     static const std::filesystem::path path = [] {
         std::error_code ec;
@@ -1284,6 +1289,7 @@ Object *fw_json_encode(Frame *frame, Object *box, int64_t indent) {
 // The file a top-level `return` records its value in (flywheel --export, --debug, and the flywheel
 // module set FW_RETURN_FILE). It is read once and removed from the environment so child
 // processes of the program do not inherit it.
+void (*javaExitHook)(int) = nullptr; // in a JVM: System.exit
 std::string &returnFile() {
     static std::string path = [] {
         auto value = std::getenv("FW_RETURN_FILE");
@@ -1323,7 +1329,7 @@ Object *fw_os_args(Frame *frame) {
 // it), so modules keep their place in the tree around the executable.
 Object *fw_program_location(Frame *frame, int64_t which, const char *relative, int64_t length) {
     return nativeBoundary([&] {
-        auto &executable = executablePath();
+        auto &executable = jarFile().empty() ? executablePath() : jarFile();
         auto directory = executable.parent_path();
         if (length == 0)
             return string(frame, fsText(which ? directory : executable));
@@ -1335,6 +1341,8 @@ Object *fw_program_location(Frame *frame, int64_t which, const char *relative, i
 void fw_os_exit(int64_t code) {
     std::cout.flush();
     std::cerr.flush();
+    if (javaExitHook)
+        javaExitHook(static_cast<int>(code));
     std::exit(static_cast<int>(code));
 }
 Object *fw_os_run(Frame *frame, Object *process) {

@@ -350,6 +350,7 @@ struct HotReload {
     int generation = 0;                            // 0: the first compile; n: the nth reload
     std::vector<std::string> reloaded;             // out: the functions a reload replaces
 };
+struct JarBuild; // flywheel/java.hpp
 struct Options {
     int optimization = 0;
     bool debug = false; // emit DWARF line tables
@@ -373,6 +374,7 @@ struct Options {
     // Receives warnings (such as a `catch "Name"` that nothing throws) when set; otherwise
     // they are printed to stderr as file:line:column: warning: message.
     std::vector<Error> *warnings = nullptr;
+    JarBuild *jar = nullptr;  // set for --jar
     HotReload *hot = nullptr; // set for hot reload: the first compile, then each reload
 };
 void compile(Program &program, const std::string &filename, const Options &options);

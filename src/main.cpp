@@ -723,18 +723,26 @@ int buildWeb(const std::string &filename, fw::Program program, fw::Options optio
 // checks it (check). `load` is called again when the in-process JIT is unavailable, because
 // compilation consumes a program. `runSeconds`, when set, receives how long the program ran (not
 // counting compilation).
-// --jar: compile to Java bytecode in a .jar (src/jvm.cpp) instead of natively.
-bool jarRequested = false;
+// --jar: compile to Java bytecode in a .jar (src/jvm.cpp) instead of natively; with --native, put
+// native code in the jar.
+bool jarRequested = false, nativeRequested = false;
 int compileProgram(const std::string &command, const std::string &filename,
                    const std::function<fw::Program()> &load, const fw::Options &base,
                    const std::string &output, const std::vector<std::string> &programArguments,
                    const char *argv0, double *runSeconds = nullptr) {
     auto program = load();
-    if (jarRequested) {
-        fw::compileJar(program, filename, output, command == "check");
+    if (jarRequested && command == "check") {
+        fw::checkJar(program, filename, base, nativeRequested);
         return 0;
     }
-    if (!program.javaClasses.empty()) {
+    if (jarRequested && !nativeRequested) {
+        auto options = base;
+        if (command != "build")
+            options.entry = command;
+        fw::compileJar(program, filename, options, output);
+        return 0;
+    }
+    if (!jarRequested && !program.javaClasses.empty()) {
         auto &[name, loc] = *program.javaClasses.begin();
         throw fw::Error(loc, "import java " + name + " needs --jar (flywheel --jar FILE)");
     }
@@ -759,7 +767,7 @@ int compileProgram(const std::string &command, const std::string &filename,
     options.desktopBackend = desktopPath(runtime);
     if (command == "desktop" || command == "serve" || command == "desktop+serve")
         options.entry = command;
-    bool runs = command != "build";
+    bool runs = command != "build" && !jarRequested;
     options.relocatable = !runs;
 #ifdef FW_JIT
     if (runs) {
@@ -794,14 +802,15 @@ int compileProgram(const std::string &command, const std::string &filename,
     auto object = temp.path / "program.o";
 #endif
     options.object = object.string();
-    fw::compile(program, filename, options);
+    if (!jarRequested)
+        fw::compile(program, filename, options);
 #ifdef _WIN32
-    std::string suffix = ".exe";
+    std::string suffix = jarRequested ? ".dll" : ".exe";
 #else
-    std::string suffix;
+    std::string suffix = jarRequested ? ".so" : "";
 #endif
     auto binary =
-        runs ? temp.path / ("program" + suffix)
+        runs || jarRequested ? temp.path / ("program" + suffix)
              : fs::absolute(output.empty() ? fs::path(filename).stem().string() + suffix : output);
     std::vector<std::string> link;
 #ifdef _MSC_VER
@@ -810,12 +819,21 @@ int compileProgram(const std::string &command, const std::string &filename,
             "/link",   "Ws2_32.lib", "Bcrypt.lib",    "Crypt32.lib"};
     if (options.debug)
         link.insert(link.begin() + 2, "/Zi");
+    if (jarRequested)
+        link.insert(link.begin(), "/LD");
 #else
     link = {object.string(), runtime.string(), "-o", binary.string(), "-pthread"};
     if (*FW_LINKER_FLAG)
         link.push_back(FW_LINKER_FLAG);
     if (options.debug)
         link.push_back("-g");
+    if (jarRequested) {
+        // A library for the JVM. Its own symbols come first, as the JVM has a main of its own.
+        link.push_back("-shared");
+#if !defined(_WIN32) && !defined(__APPLE__)
+        link.push_back("-Wl,-Bsymbolic");
+#endif
+    }
 #endif
 #if defined(_WIN32) && !defined(_MSC_VER)
     for (auto library : {"-lws2_32", "-lbcrypt", "-lcrypt32"})
@@ -839,6 +857,14 @@ int compileProgram(const std::string &command, const std::string &filename,
     link.insert(link.begin() + 2, foreign.inputs.begin(), foreign.inputs.end());
     link.insert(link.end(), foreign.flags.begin(), foreign.flags.end());
 #endif
+    if (jarRequested) {
+        fw::compileNativeJar(program, filename, options, output, [&] {
+            if (execute(FW_CXX, link))
+                throw std::runtime_error("the jar's native code could not be linked");
+            return binary.string();
+        });
+        return 0;
+    }
     int linked = execute(FW_CXX, link);
     if (linked)
         return linked;
@@ -1297,7 +1323,7 @@ namespace {
 // rest adjust it, and short flags combine (`-dvust`).
 struct Cli {
     std::set<std::string> modes;
-    bool update = false, version = false, help = false, game = false, formatCheck = false;
+    bool update = false, version = false, help = false, formatCheck = false;
     std::string output, returnFile;
     std::optional<std::string> source; // -x / --source CODE
     bool lastError = false;            // -E / --error FILE
@@ -1358,8 +1384,10 @@ int main(int argc, char **argv) {
         "  -b, --build          write an executable (-o FILE)\n"
         "  -w, --web            build for the browser: FILE.html, .js, .wasm, and .data (the\n"
         "                       program's directory, at /app); needs Emscripten\n"
-        "  -j, --jar            build a .jar for Fabric Loader (experimental: a small subset of\n"
-        "                       the language; with --check, only type-check it)\n"
+        "  -j, --jar            build a .jar of Java bytecode that runs anywhere with java -jar\n"
+        "                       (with --check, only type-check; with --serve, serve the page)\n"
+        "  -n, --native         with --jar: put native code in the jar instead, for this\n"
+        "                       operating system and processor only (`flywheel -jn app.fw`)\n"
         "  -c, --check          type-check without running (--emit-ir FILE)\n"
         "  -d, --desktop        show the returned page in a window\n"
         "  -s, --serve          serve the returned page over HTTP (--port N, --host H);\n"
@@ -1372,10 +1400,9 @@ int main(int argc, char **argv) {
         "                       the given files and directories (default .)\n"
         "  -f, --format         format the given files (with -c/--check: only report)\n"
         "      --doc            write HTML documentation of a module (-o FILE)\n"
-        "  -n, --new NAME       create a project with Pulley (--game: a game)\n"
         "      --repl           interactive session\n"
         "      --lsp            language server\n"
-        "      --selftest       run the compiler's test suite\n"
+        "      --self-test      run the compiler's test suite\n"
         "  -E, --error SOURCE   print the last error SOURCE stopped with: its message and\n"
         "                       locations, without the source lines\n"
         "\n"
@@ -1401,14 +1428,14 @@ int main(int argc, char **argv) {
     }
     static const std::map<char, std::string> shortModes = {
         {'r', "run"},    {'b', "build"}, {'c', "check"}, {'d', "desktop"}, {'s', "serve"},
-        {'e', "export"}, {'D', "debug"}, {'t', "test"},  {'f', "format"},  {'n', "new"}};
+        {'e', "export"}, {'D', "debug"}, {'t', "test"},  {'f', "format"},};
     // --built is accepted as a spelling of --build.
     static const std::map<std::string, std::string> longModes = {
         {"--run", "run"},       {"--build", "build"},     {"--built", "build"},
         {"--check", "check"},   {"--desktop", "desktop"}, {"--serve", "serve"},
         {"--export", "export"}, {"--debug", "debug"},     {"--test", "test"},
-        {"--format", "format"}, {"--doc", "doc"},         {"--new", "new"},
-        {"--repl", "repl"},     {"--lsp", "lsp"},         {"--selftest", "selftest"}};
+        {"--format", "format"}, {"--doc", "doc"},         
+        {"--repl", "repl"},     {"--lsp", "lsp"},         {"--self-test", "self-test"}};
     Cli cli;
     fw::Options options;
     options.compilerPath = self;
@@ -1444,8 +1471,6 @@ int main(int argc, char **argv) {
                     cli.version = true;
                 else if (name == "--help" && plain)
                     cli.help = true;
-                else if (name == "--game" && plain)
-                    cli.game = true;
                 else if (name == "--error" && plain)
                     cli.lastError = true;
                 else if (name == "--race" && plain)
@@ -1460,6 +1485,8 @@ int main(int argc, char **argv) {
                 }
                 else if (name == "--jar" && plain)
                     jarRequested = true;
+                else if (name == "--native" && plain)
+                    nativeRequested = true;
                 else if (name == "--source")
                     cli.source = value();
                 else if (name == "--output")
@@ -1497,6 +1524,8 @@ int main(int argc, char **argv) {
                     cli.modes.insert("build");
                 } else if (c == 'j')
                     jarRequested = true;
+                else if (c == 'n')
+                    nativeRequested = true;
                 else if (c == 'g')
                     options.debug = true;
                 else if (c == 'E')
@@ -1547,17 +1576,33 @@ int main(int argc, char **argv) {
         !cli.source)
         return 0;
     if (jarRequested) {
-        // --jar builds on its own (-b may be added), and with --check only reports errors.
-        if (cli.modes.empty())
+        // --jar builds on its own (-b may be added), and with --check only reports errors. With
+        // --serve or --desktop, the jar shows the page.
+        for (auto &m : cli.modes)
+            if (options.web || (m != "build" && m != "check" && m != "serve" && m != "desktop" && m != "test")) {
+                std::cerr << "flywheel: --jar and --" << (options.web ? "web" : m) << " cannot be combined\n";
+                return 2;
+            }
+        if (cli.modes.size() > 1)
+            cli.modes.erase("build");
+        if (cli.modes.empty() || cli.modes == std::set<std::string>{"test"})
             cli.modes.insert("build");
-        if (options.web || options.race || options.coverage || options.debug || hotRequested ||
-            !options.ir.empty() || options.optimization ||
-            (cli.modes != std::set<std::string>{"build"} &&
-             cli.modes != std::set<std::string>{"check"})) {
-            std::cerr << "flywheel: --jar combines only with --build, --check, --source, and "
-                         "--output\n";
+        auto unsupported = options.race              ? "--race"
+                           : options.coverage        ? "--coverage"
+                           : hotRequested            ? "--hot"
+                           : !cli.returnFile.empty() ? "--return-file"
+                           : nativeRequested         ? nullptr
+                           : options.debug           ? "-g"
+                           : options.optimization    ? "-O"
+                                                     : nullptr;
+        if (unsupported) {
+            std::cerr << "flywheel: " << unsupported << " does not work with --jar"
+                      << (options.debug || options.optimization ? " (only with --jar --native)" : "") << '\n';
             return 2;
         }
+    } else if (nativeRequested) {
+        std::cerr << "flywheel: --native needs --jar (flywheel -jn FILE)\n";
+        return 2;
     }
     bool test = cli.modes.erase("test") > 0;
     // -f -c: check formatting rather than type-check.
@@ -1589,7 +1634,7 @@ int main(int argc, char **argv) {
         std::cerr << "flywheel: no error recorded for " << cli.positionals.front() << '\n';
         return 1;
     }
-    if (mode == "selftest") {
+    if (mode == "self-test") {
         auto python = llvm::sys::findProgramByName("python3");
         if (!python)
             python = llvm::sys::findProgramByName("python");
@@ -1603,31 +1648,6 @@ int main(int argc, char **argv) {
         return fw::languageServer();
     if (mode == "repl")
         return repl(argv[0]);
-    if (mode == "new") {
-        // `flywheel --new NAME` and `flywheel --new --game NAME` create a project through Pulley.
-        auto pulley = llvm::sys::findProgramByName("pulley");
-        if (!pulley)
-            pulley = llvm::sys::findProgramByName("ppm");
-        if (!pulley) {
-            std::cerr << "flywheel: new projects are created by Pulley, which is not installed "
-                         "(see https://flywheel.polymorphia.dev)\n";
-            return 2;
-        }
-        auto names = cli.positionals;
-        if (!names.empty() && names.front() == "game" && names.size() > 1) {
-            names.erase(names.begin());
-            cli.game = true;
-        }
-        if (names.empty()) {
-            std::cerr << "usage: flywheel --new [--game] NAME\n";
-            return 2;
-        }
-        std::vector<std::string> args = {"new"};
-        args.insert(args.end(), names.begin(), names.end());
-        if (cli.game)
-            args.push_back("--game");
-        return execute(*pulley, args);
-    }
     if (mode == "doc") {
         auto args = cli.positionals;
         if (!cli.output.empty())
@@ -1644,7 +1664,7 @@ int main(int argc, char **argv) {
     // The commands became flags; say so rather than failing to find a file named `build`.
     static const std::set<std::string> oldCommands = {
         "run", "build",  "check", "desktop", "serve", "export", "debug",    "test", "format", "fmt",
-        "doc", "update", "help",  "version", "repl",  "lsp",    "selftest", "new",  "r",      "b",
+        "doc", "update", "help",  "version", "repl",  "lsp",    "selftest", "r",      "b",
         "c",   "d",      "s",     "e",       "db",    "t",      "f",        "u",    "h",      "v"};
     if (!cli.source && !cli.positionals.empty()) {
         auto first = cli.positionals.front();
@@ -1662,7 +1682,7 @@ int main(int argc, char **argv) {
                 {"r", "run"},    {"b", "build"},    {"c", "check"},  {"d", "desktop"},
                 {"s", "serve"},  {"e", "export"},   {"db", "debug"}, {"t", "test"},
                 {"f", "format"}, {"fmt", "format"}, {"u", "update"}, {"h", "help"},
-                {"v", "version"}};
+                {"v", "version"}, {"selftest", "self-test"}};
             auto name = cli.positionals.front();
             if (auto it = renamed.find(name); it != renamed.end())
                 name = it->second;
@@ -1699,15 +1719,16 @@ int main(int argc, char **argv) {
                     return 2;
                 }
                 // `flywheel --build app` writes app/app (named after the directory).
-                if (command == "build" && output.empty()) {
+                if ((command == "build" || (jarRequested && command != "check")) && output.empty()) {
                     auto dir = fs::absolute(filename).lexically_normal();
                     if (dir.filename().empty())
                         dir = dir.parent_path();
 #ifdef _WIN32
-                    output = (dir / (dir.filename().string() + ".exe")).string();
+                    const char *extension = ".exe";
 #else
-                    output = (dir / dir.filename()).string();
+                    const char *extension = "";
 #endif
+                    output = (dir / (dir.filename().string() + (jarRequested ? ".jar" : extension))).string();
                 }
                 filename = entry.string();
             } else if (filename.find("://") == std::string::npos && !fs::exists(filename, ec)) {
@@ -1725,7 +1746,7 @@ int main(int argc, char **argv) {
         if (command == "export" && output.empty() && next < positionals.size())
             output = positionals[next++];
         if (next < positionals.size()) {
-            if (command == "build" || command == "check")
+            if (command == "build" || command == "check" || jarRequested)
                 throw std::runtime_error("unexpected argument: " + positionals[next]);
             programArguments.insert(programArguments.begin(), positionals.begin() + next,
                                     positionals.end());
@@ -1764,7 +1785,7 @@ int main(int argc, char **argv) {
             return program;
         };
         if (source && command == "build" && output.empty())
-            output = "program";
+            output = jarRequested ? "program.jar" : "program";
         bool page = command == "desktop" || command == "serve" || command == "desktop+serve";
         // export and debug run the program and capture its top-level return value; so do run,
         // desktop, and serve with --return-file (the flywheel module uses it).

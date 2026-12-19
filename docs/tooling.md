@@ -9,7 +9,8 @@ Every `flywheel` command is a flag. Without a mode flag, the source file is comp
 | `-r`, `--run` | compile and run (the default) |
 | `-b`, `--build` | write an executable (`-o FILE`) |
 | `-w`, `--web` | build for the browser: `FILE.html`, `.js`, `.wasm`, and `.data` (see [the web](web.md)) |
-| `-j`, `--jar` | build a `.jar` for Fabric Loader (experimental, see [Jars](#jars)) |
+| `-j`, `--jar` | build a `.jar` that runs with `java -jar` (see [Jars](#jars)) |
+| `-n`, `--native` | with `--jar`: put native code in the jar |
 | `-c`, `--check` | type-check without running (`--emit-ir FILE`) |
 | `-d`, `--desktop` | show the returned page in a window |
 | `-s`, `--serve` | serve the returned page over HTTP (`--port N`, `--host H`) |
@@ -18,8 +19,7 @@ Every `flywheel` command is a flag. Without a mode flag, the source file is comp
 | `-t`, `--test` | test mode (see [Testing](#testing)) |
 | `-f`, `--format` | format files (`-c` or `--check`: only report) |
 | `--doc` | write HTML documentation |
-| `-n`, `--new` | create a project with Pulley (`--game`: a game) |
-| `--repl`, `--lsp`, `--selftest` | interactive session, language server, the compiler's test suite |
+| `--repl`, `--lsp`, `--self-test` | interactive session, language server, the compiler's test suite |
 | `-u`, `--update` | reinstall from flywheel.polymorphia.dev |
 | `-v`, `--version` | print the version |
 | `-h`, `--help` | print the usage |
@@ -105,7 +105,7 @@ coverage:
 
 Lines are statements: a line counts when any statement starting on it runs. Bodies of generic functions count once they are instantiated.
 
-The compiler's own regression suite (Python, in `tests/`) runs with `flywheel --selftest` or `ctest --test-dir build`.
+The compiler's own regression suite (Python, in `tests/`) runs with `flywheel --self-test` or `ctest --test-dir build`.
 
 ## Formatting
 
@@ -251,24 +251,31 @@ The [`flywheel` module](../stdlib/README.md#flywheel) does the same from inside 
 
 ## Jars
 
-`flywheel --jar file.fw` (`-j`) compiles a program to Java bytecode and writes `file.jar` in the working directory (`-o FILE` names another place), which [Fabric Loader](https://fabricmc.net) loads like any other. **It is experimental**: it has its own small compiler backend, which supports a subset of the language. Anything else is a compile error that names the construct (`an array is not supported with --jar yet`). `--jar --check` (`-jc`) only reports errors.
+`flywheel --jar app.fw` (`-j`) writes `app.jar` in the working directory (`-o FILE` names another place), which runs with `java -jar app.jar`, program arguments after it. There are two kinds of jar:
+
+| | `flywheel -j app.fw` | `flywheel -jn app.fw` (`--native`) |
+|---|---|---|
+| contains | Java bytecode | native code, and a small Java class that loads it |
+| runs on | any system with Java 17 or later | the operating system and processor it was built on, with Java 17 or later |
+| language | all of it | all of it |
+| library | all but `desktop`, `sqlite`, `ffi`, and imports of C, C++, Rust, and Zig | all of it |
+
+Both behave like the executable `--build` writes: the same output, errors, tracebacks, exit status, and checked arithmetic. What a portable jar cannot do is a compile error that suggests `--native`.
 
 ```flywheel
-import java java.lang.Math
+import java java.util.ArrayList
 
-function greeting(string name) returns string
-    return "Hello, {name}! {Math.max(3, 7)}"
+var names = ArrayList()
+names.add("Ada")
+names.add("Grace")
+for i in 0..<names.size() do
+    print "{i + 1}. {names.get(i)}"
 end
-print greeting("Flywheel")
 ```
 
-The top-level statements run once, when the loader initializes the jar, and `print` writes a line to its log. To build and use one:
+`--check` (`-jc`) only reports errors. With `--serve` (`-js`, and `--port` and `--host`) the jar serves the page the program returns, and with `--desktop --native` (`-djn`) it shows it in a window. `--test` (`-jt`) makes a jar that runs the file's tests first. Optimization levels and `-g` apply to native jars; the JVM optimizes the others while they run. `--race`, `--coverage`, and `--hot` do not work with `--jar`. `__file__` and `__dir__` are the jar's, as they are the executable's with `--build`.
 
-1. Write the program, and beside it a `jar.cw` with its settings (below).
-2. `flywheel --jar hello.fw`
-3. Copy `hello.jar` where your Fabric Loader installation looks for jars and start it. The log shows the printed lines under the jar's id.
-
-`examples/jar/hello.fw` is a complete example.
+`examples/jar/hello.fw` is a complete example. Building a jar needs no Java, except for programs that import Java classes; Flywheel itself must have been built with a JDK (17 or later) present.
 
 ### Settings
 
@@ -286,33 +293,32 @@ The top-level statements run once, when the loader initializes the jar, and `pri
 
 | Entry | Meaning | Default |
 |---|---|---|
-| `id` | 2 to 64 of `a-z`, `0-9`, `-` and `_`, starting with a letter | the source file's name |
-| `name`, `description` | shown to people | the id; none |
+| `id` | 1 to 64 of `a-z`, `0-9`, `-` and `_`, starting with a letter | the source file's name |
+| `name`, `description` | written to the jar's manifest | the id; none |
 | `version` | the jar's version | `0.1.0` |
 | `class` | the Java class the program becomes | `<id>.Main` |
-| `classpath` | jars and directories, separated by commas and relative to `jar.cw`, in which `import java` also looks for classes | only the JDK |
+| `classpath` | jars and directories, separated by commas and relative to `jar.cw`, in which `import java` also looks for classes, and which the jar looks for at the same place relative to itself | only the JDK |
 
 ### Java classes
 
-`import java java.lang.Math` (or `import java java.util.ArrayList as List`) names a Java class, like the other [native imports](modules.md#native-imports-c-c-rust-and-zig). `Math.max(1, 2)` calls a public static method, and `List()` constructs an object. The class is also a type (`function show(List items)`), and belongs to the module that imports it, so other modules reach it as `shapes.List`.
+`import java java.lang.Math` (or `import java java.util.ArrayList as List`) names a Java class, like the other [native imports](modules.md#native-imports-c-c-rust-and-zig). `List()` constructs an object, `Math.max(1, 2)` calls a static method, `list.add("x")` calls a method of an object, and `Integer.MAX_VALUE` and `point.x` read public fields. The class is also a type (`function show(List items)`, `List[]`, `List?`), and belongs to the module that imports it, so other modules reach it as `shapes.List`.
 
-Arguments pick the overload that needs the least conversion. An `int` (64 bits) fits `long`, `int` (checked: `ArithmeticException` when it is too large), `double`, and `float`; a `double` also fits `float`; numbers and bools are boxed for parameters that take objects; objects fit the classes and interfaces they extend. Results become `int`, `float`, `double`, `bool`, `string`, or the Java class; a result of another type (an array) can only be dropped.
+Arguments pick the overload that needs the least conversion. An `int` (64 bits) fits `long`, `int` (checked: `ArithmeticException` when it is too large), `double`, and `float`; a `double` also fits `float`; numbers, bools, and chars are boxed for parameters that take objects; objects fit the classes and interfaces they extend. Flywheel's arrays, maps, and instances do not fit Java parameters. Results become `int`, `float`, `double`, `bool`, `char`, `string`, or the Java class. A Java array can only be passed on to other Java methods.
 
-Building needs a JDK when a program imports Java classes: `javap`, from `JAVA_HOME` or `PATH`, describes them. Programs with `import java` compile only with `--jar`. The jar needs Java 21 or later.
+`x is Integer` tests an object's class, `x as Integer` converts it (a `ClassCastException` when it is something else), and `x as Integer?` gives `null` instead. `==` calls `equals`, and `string(x)` and `print` call `toString`. A method that may return `null` can be given a type that says so: `string? home = System.getenv("HOME")`. A Java exception is an error with the name of its class: `catch "NumberFormatException" e`.
 
-### What works
+Building needs a JDK when a program imports Java classes: `javap`, from `JAVA_HOME` or `PATH`, describes them. Programs with `import java` compile only with `--jar`.
 
-| Works | Not yet |
-|---|---|
-| functions, defaults, named arguments, inferred results, recursion | lambdas, functions as values, generics |
-| `int`, `float`, `double`, `bool`, `string`, Java objects | arrays, maps, sets, tuples, `char`, optional values, `null` |
-| arithmetic (checked, as natively), comparisons, `and`/`or`/`not`, `x if c else y` | `in`, `is`, `as`, `otherwise`, units |
-| `+` and interpolation of strings, casts between numbers and to `string` | string methods, indexing, format specs |
-| `if`, `unless`, `while`, `for` over ranges, `break`, `continue` | `for` over collections, `match`, `try`, `throw`, `defer` |
-| top-level variables, importing your own modules | classes, structs, enums, markup, the standard library |
-| Java static methods and constructors | Java instance methods and fields, static methods of interfaces |
+### Calling a program from Java
 
-Output and arithmetic match a native build. Errors are Java exceptions (`ArithmeticException` for overflow and division by zero), with Flywheel line numbers for the main file.
+The functions of a portable jar's program are public static methods of its class, when their parameters and results are `int` (`long` in Java), `float`, `double`, `bool`, `string`, or Java classes. Functions of other modules are named `module$function`. With the jar on the class path:
+
+```java
+hello.Main.start(new String[0]);              // runs the top-level statements
+String text = hello.Main.greeting("Java", 2); // calls functions
+```
+
+An error that a function does not catch becomes a `FlywheelError`, a `RuntimeException`. After `start` returns, global variables keep their values and spawned tasks go on running. Call the program from one thread at a time.
 
 ## Source code and URLs
 
@@ -376,7 +382,7 @@ pulley pull driveshaft -b           # only its command
 
 `pulley pull NAME` never changes a `pulley.toml`. A name without an author is a polymorphia package.
 
-`flywheel --new NAME` runs `pulley new NAME`, and `flywheel --new --game NAME` runs `pulley new NAME --game`, which starts a game: [Aperture](https://github.com/pmorphia/aperture) as a dependency, a small playable game loop, an `assets/` directory, and a `start` script (`pulley pull && pulley run start`).
+`pulley new NAME` starts a project, and `pulley new NAME --game` a game: [Aperture](https://github.com/pmorphia/aperture) as a dependency, a small playable game loop, an `assets/` directory, and a `start` script (`pulley pull && pulley run start`).
 
 The compiler resolves `import name` (after local `.fw`/`.fly` files) in:
 

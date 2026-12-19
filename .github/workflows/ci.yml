@@ -25,7 +25,7 @@ jobs:
             -c conda-forge
           init-shell: bash
           cache-environment: true
-      - uses: actions/setup-java@v4  # jars need Java 21 (tests: test_jar)
+      - uses: actions/setup-java@v4  # flywheel --jar: its runtime and test_jar
         with:
           distribution: temurin
           java-version: 21
