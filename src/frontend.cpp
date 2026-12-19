@@ -2716,8 +2716,8 @@ Program Parser::parse() {
             throw Error(peek().loc, "visibility applies to declarations, not imports");
         if (accept("import")) {
             // Native sources: `import cxx name` (also `import++ name`), `import c name`,
-            // `import rust name`, `import zig name`. A module named c, cxx, rust, or zig is
-            // imported with a string: `import "c"`.
+            // `import rust name`, `import zig name`, and Java classes, `import java a.b.Name`. A
+            // module named c, cxx, rust, zig, or java is imported with a string: `import "c"`.
             std::string kind;
             if (peek().text == "++" && peek().kind == "op" && !peek().spaced) {
                 take(); // `import++` lexes as an increment token
@@ -2728,7 +2728,7 @@ Program Parser::parse() {
                 take();
                 kind = "cxx";
             } else if ((peek().text == "c" || peek().text == "cxx" || peek().text == "rust" ||
-                        peek().text == "zig") &&
+                        peek().text == "zig" || peek().text == "java") &&
                        peek().kind == "id" && (peek(1).kind == "id" || peek(1).kind == "string") &&
                        peek(1).text != "as")
                 kind = take().text;

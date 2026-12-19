@@ -1,5 +1,6 @@
 #include "flywheel/diagnostic.hpp"
 #include "flywheel/frontend.hpp"
+#include "flywheel/jvm.hpp"
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
@@ -722,11 +723,21 @@ int buildWeb(const std::string &filename, fw::Program program, fw::Options optio
 // checks it (check). `load` is called again when the in-process JIT is unavailable, because
 // compilation consumes a program. `runSeconds`, when set, receives how long the program ran (not
 // counting compilation).
+// --jar: compile to Java bytecode in a .jar (src/jvm.cpp) instead of natively.
+bool jarRequested = false;
 int compileProgram(const std::string &command, const std::string &filename,
                    const std::function<fw::Program()> &load, const fw::Options &base,
                    const std::string &output, const std::vector<std::string> &programArguments,
                    const char *argv0, double *runSeconds = nullptr) {
     auto program = load();
+    if (jarRequested) {
+        fw::compileJar(program, filename, output, command == "check");
+        return 0;
+    }
+    if (!program.javaClasses.empty()) {
+        auto &[name, loc] = *program.javaClasses.begin();
+        throw fw::Error(loc, "import java " + name + " needs --jar (flywheel --jar FILE)");
+    }
     auto timed = [&](auto &&run) {
         auto start = std::chrono::steady_clock::now();
         auto status = run();
@@ -1347,6 +1358,8 @@ int main(int argc, char **argv) {
         "  -b, --build          write an executable (-o FILE)\n"
         "  -w, --web            build for the browser: FILE.html, .js, .wasm, and .data (the\n"
         "                       program's directory, at /app); needs Emscripten\n"
+        "  -j, --jar            build a .jar for Fabric Loader (experimental: a small subset of\n"
+        "                       the language; with --check, only type-check it)\n"
         "  -c, --check          type-check without running (--emit-ir FILE)\n"
         "  -d, --desktop        show the returned page in a window\n"
         "  -s, --serve          serve the returned page over HTTP (--port N, --host H);\n"
@@ -1445,6 +1458,8 @@ int main(int argc, char **argv) {
                     options.web = true;
                     cli.modes.insert("build");
                 }
+                else if (name == "--jar" && plain)
+                    jarRequested = true;
                 else if (name == "--source")
                     cli.source = value();
                 else if (name == "--output")
@@ -1480,7 +1495,9 @@ int main(int argc, char **argv) {
                 else if (c == 'w') {
                     options.web = true;
                     cli.modes.insert("build");
-                } else if (c == 'g')
+                } else if (c == 'j')
+                    jarRequested = true;
+                else if (c == 'g')
                     options.debug = true;
                 else if (c == 'E')
                     cli.lastError = true;
@@ -1529,6 +1546,19 @@ int main(int argc, char **argv) {
     if ((cli.version || cli.help || cli.update) && cli.modes.empty() && cli.positionals.empty() &&
         !cli.source)
         return 0;
+    if (jarRequested) {
+        // --jar builds on its own (-b may be added), and with --check only reports errors.
+        if (cli.modes.empty())
+            cli.modes.insert("build");
+        if (options.web || options.race || options.coverage || options.debug || hotRequested ||
+            !options.ir.empty() || options.optimization ||
+            (cli.modes != std::set<std::string>{"build"} &&
+             cli.modes != std::set<std::string>{"check"})) {
+            std::cerr << "flywheel: --jar combines only with --build, --check, --source, and "
+                         "--output\n";
+            return 2;
+        }
+    }
     bool test = cli.modes.erase("test") > 0;
     // -f -c: check formatting rather than type-check.
     if (cli.modes.count("format") && cli.modes.erase("check"))

@@ -76,7 +76,7 @@ import++ "vendor/text.hpp" as text
 print geometry.hypotenuse(3.0, 4.0), fast.fib(30), fast.shout("hi")
 ```
 
-A dotted name (`import c native.geometry`) searches `native/geometry` next to the importing file and in the entry directory, with the language's extensions: `.c`, `.h` (C); `.cpp`, `.cc`, `.cxx`, `.c++`, `.hpp`, `.hh`, `.hxx`, `.h` (C++); `.rs` (Rust); `.zig` (Zig). A string names a path or a URL, which is downloaded. A Flywheel module named `c`, `cxx`, `rust`, or `zig` is imported with a string: `import "c"`.
+A dotted name (`import c native.geometry`) searches `native/geometry` next to the importing file and in the entry directory, with the language's extensions: `.c`, `.h` (C); `.cpp`, `.cc`, `.cxx`, `.c++`, `.hpp`, `.hh`, `.hxx`, `.h` (C++); `.rs` (Rust); `.zig` (Zig). A string names a path or a URL, which is downloaded. A Flywheel module named `c`, `cxx`, `rust`, `zig`, or `java` is imported with a string: `import "c"`.
 
 Functions are exposed when their parameters and result use these types:
 
@@ -173,6 +173,8 @@ Comments in a C or C++ source name what it needs, so a native module (or a packa
 Functions with other types (unions, bit fields, structs from included headers, classes, templates, generics), `main`, functions inside C++ namespaces and classes, and functions named like Flywheel keywords are not exposed; only the first of overloaded C++ functions is. Rust functions must be `pub` (or `pub(crate)`) and Zig functions `pub` or `export`; C `static` functions are exposed, since the module is compiled together with its source. Integers are converted from Flywheel's 64-bit `int` with the language's usual casts. Strings are UTF-8; string results are copied.
 
 Failures become catchable `NativeError`s: C++ exceptions (with their `what()` message), Rust panics (with the panic message), and Zig error-union results (`!T`, with the error name). Crashes in native code (null pointers, aborts) end the program.
+
+`import java java.lang.Math` names a Java class rather than a source file. It works only in programs built with [`--jar`](tooling.md#jars).
 
 Each module is compiled once and cached in Flywheel's cache directory (`$XDG_CACHE_HOME/flywheel` or `~/.cache/flywheel`, `%LOCALAPPDATA%\flywheel` on Windows) and recompiled when its source changes. C and C++ use the C++ compiler Flywheel was built with; Rust needs `rustc`, and Zig needs `zig` 0.12 or newer, on `PATH`. `flywheel --build` links the native code into the executable; `flywheel --check` only reads the sources.
 

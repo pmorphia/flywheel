@@ -1,0 +1,31 @@
+# A jar for Fabric Loader (experimental): flywheel --jar examples/jar/hello.fw
+# The top-level statements run when the loader initializes the jar, and print writes to its log.
+import java java.lang.Math
+import java java.math.BigDecimal
+
+const string NAME = "Flywheel"
+
+function greeting(string name, int times = 1) returns string
+    string marks = ""
+    for i in 0..<times do
+        marks += "!"
+    end
+    return "Hello from {name}{marks}"
+end
+
+function collatz(int start) returns int
+    int n = start
+    int steps = 0
+    while n != 1 do
+        n = n // 2 if n % 2 == 0 else 3 * n + 1
+        steps++
+    end
+    return steps
+end
+
+print greeting(NAME, times=3)
+print "27 reaches 1 in {collatz(27)} steps"
+print "the larger of 3 and 7 is {Math.max(3, 7)}, and 2 to the 0.5 is {Math.sqrt(2.0)}"
+
+var price = BigDecimal("1.10")
+print "a java.math.BigDecimal keeps its zeros: {price}"

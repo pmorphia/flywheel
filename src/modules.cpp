@@ -837,6 +837,15 @@ class Loader {
             if (auto kind = u.program.importKinds.find(alias); kind != u.program.importKinds.end()) {
                 if (library)
                     throw Error(importLoc, "library modules cannot import native sources");
+                if (kind->second == "java") {
+                    // A Java class is a name of this module, as a type and to call: other modules
+                    // reach it qualified (`shapes.Color`), like a struct of an imported C source.
+                    auto qualified = "$java$" + name;
+                    merged.javaClasses.emplace(name, importLoc);
+                    u.own[alias] = u.names[alias] = qualified;
+                    continue;
+                }
+                merged.importLocations.emplace(kind->second, importLoc);
                 auto &dependency =
                     loadForeign(kind->second, foreignSource(u, kind->second, name, importLoc),
                                 importLoc);
@@ -1057,6 +1066,7 @@ class Loader {
                 if (name == "time")
                     u.unitModules.push_back(&load(libraryPath("_time")));
                 merged.imports[qualified] = name;
+                merged.importLocations.emplace(qualified, importLoc);
                 if (name == "html" && u.program.wildcards.count(alias))
                     u.html = true;
                 if (name == "svg" && u.program.wildcards.count(alias))

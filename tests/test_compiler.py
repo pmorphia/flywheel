@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 # Programs print UTF-8. On Windows, text pipes and files otherwise default to the ANSI code page
@@ -3632,6 +3633,278 @@ class CompilerTests(unittest.TestCase):
         page = (self.root / "case.html").read_text(encoding="utf-8")
         self.assertRegex(page, r'id="?canvas')  # emcc minifies the page
         self.assertIn("case.js", page)
+
+    # Programs that must print the same natively and from a jar.
+    JAR_SAME = {
+        "numbers": """int big = 9007199254740993
+double d = 1
+float f = float(0.1)
+print big, d, f, float(2) * 2.5, float(2) / 3
+print 7 / 2, 7 // 2, -7 // 2, -7 % 3, 7.5 % 2, 7.9 // 2, 1 / 0
+print 2 ** 10, 3 ** 0, 2.0 ** 0.5, 1 ** 1000000, (-3) ** 3
+print 1e20, 0.1 + 0.2, 1e-5, 1e15, 123456789012345678.0, 100000.0 * 10, 1.5e300, 0.0001, -0.0, 3.0
+print int(-3.9), double(big), -9223372036854775808
+int n = 5
+n += 2
+n *= 3
+n -= 1
+n //= 2
+n %= 7
+n++
+n--
+print n, -n, +n, 5 == 5.0, 1 < 2.5
+""",
+        "text": """string s = "é\\t\\"q\\" \\u{1F600} {{}}"
+s += "!"
+print s, "", "x"
+print "{1}{2.5}{true}{s}", "a" == "a", "a" != "b"
+print string(5) + string(false)
+""",
+        "logic": """function loud(string name, bool result) returns bool
+    print "asked", name
+    return result
+end
+print loud("a", false) and loud("b", true), loud("c", true) or loud("d", false)
+print not (1 > 2 or 2 > 3) and true
+function middle returns int
+    print "middle"
+    return 5
+end
+print 1 < middle() <= 5 < 9, 9 < middle() < 10
+print 1 == 1 == 1
+bool flag = 3 >= 3
+if flag do
+    print "yes"
+else do
+    print "no"
+end
+unless flag run print "never"
+print "big" if 5 > 3 else "small", 1 if flag else 2
+print true == false, true != false
+""",
+        "loops": """for i in 0..3 do
+    if i == 1 do
+        continue
+    end
+    print i
+end
+for i in 5..1 do
+    print "never"
+end
+for i in 0..<10 do
+    for j in 0..<10 do
+        if j == 2 do
+            break
+        end
+        print i * 10 + j
+    end
+    if i == 1 do
+        break
+    end
+end
+for i in 9223372036854775806..9223372036854775807 do
+    print i
+end
+int n = 0
+while true do
+    n += 1
+    if n > 3 do
+        break
+    end
+end
+print n
+for i in 0..<2 run print i
+""",
+        "functions": """int count = 0
+function bump(int by = 1, string label = "n") returns int
+    count += by
+    return count
+end
+function inferred(int x)
+    return double(x) / 4
+end
+function factorial(int n) returns int
+    if n <= 1 do
+        return 1
+    end
+    return n * factorial(n - 1)
+end
+function forever returns int
+    while true do
+        count += 1
+        if count > 20 do
+            return count
+        end
+    end
+    return 0
+end
+function nothing
+    if count > 1000 do
+        return
+    end
+    print "nothing", count
+end
+print bump(), bump(5), bump(label="x"), bump(by=2, label="y")
+print factorial(20), forever(), inferred(5)
+nothing
+nothing()
+var count2 = count
+if true do
+    int count2 = 1
+    count2 += 1
+    print count2
+end
+print count2
+""",
+    }
+    # One unsupported or wrong program per line of the message, with where it is reported.
+    JAR_ERRORS = [
+        ("var a = [1]", "1:9", "an array is not supported with --jar yet"),
+        ("print 1\nclass A\n    int x\nend", "2:7", "the class 'A' is not supported with --jar yet"),
+        ("import math\nprint math.pi", "1:8", "the module 'math' is not supported with --jar yet"),
+        ("import c native\n", "1:", ""),
+        ("var f = function(int x) => x", "1:9", "a lambda is not supported with --jar yet"),
+        ("try\n    print 1\ncatch e\n    print 2\nend", "1:1", "'try' is not supported"),
+        ("for c in \"abc\" do\nend", "1:10", "'for' over anything but a range is not supported"),
+        ("print \"{1.5:.2f}\"", "1:7", "a format spec is not supported"),
+        ("string? s = null", "1:", "is not supported with --jar yet"),
+        ("function f(int[] a)\nend", "1:12", "the type 'int[]' is not supported"),
+        ("var s = \"a\".upper()", "1:", "the method 'upper' is not supported"),
+        ("import csv\nprint csv.parse(\"a\")", "2:", "the library function 'parse' is not supported"),
+        ("int x = 1.5", "1:9", "cannot implicitly convert double to int"),
+        ("var x = 1\ndouble d = x", "2:12", "cannot implicitly convert int to double"),
+        ("const x = 1\nx = 2", "2:1", "cannot assign to const 'x'"),
+        ("print y", "1:7", "undeclared identifier 'y'"),
+        ("function f(int a) returns int\n    if a > 1 do\n        return 1\n    end\nend", "1:1",
+         "must return on all paths"),
+        ("import java no.such.Thing\nprint 1", "1:", "Java class 'no.such.Thing' not found"),
+        ("import java java.lang.Math\nprint Math.nope(1)", "2:", "has no public static method 'nope'"),
+        ("import java java.lang.Math\nprint Math.max(true, 1)", "2:", "no java.lang.Math.max fits (bool, int)"),
+        ("import java java.util.ArrayList\nvar a = ArrayList()\na.clear()", "3:",
+         "calling a method of a Java object ('clear') is not supported"),
+        ("import java java.util.AbstractList\nvar a = AbstractList()", "2:", "is abstract"),
+    ]
+
+    def test_jar(self):
+        # flywheel --jar: Java bytecode, run under stubs of the loader's interface and slf4j.
+        from concurrent.futures import ThreadPoolExecutor
+
+        java, javac, javap = (shutil.which(t) for t in ("java", "javac", "javap"))
+        if not (java and javac and javap):
+            self.skipTest("a JDK is not installed")
+        here = Path(__file__).resolve().parent
+        classes = self.root / "harness"
+        built = subprocess.run(
+            [javac, "-encoding", "UTF-8", "-d", str(classes), *map(str, sorted((here / "jar").rglob("*.java")))],
+            capture_output=True, text=True, timeout=120,
+        )
+        self.assertEqual(built.returncode, 0, built.stderr)
+
+        def run(*jars):
+            result = subprocess.run(
+                [java, "-cp", str(classes), "Harness", *map(str, jars)],
+                capture_output=True, text=True, encoding="utf-8", timeout=120,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return result.stdout
+
+        def build(name, text):
+            source = self.root / f"{name}.fw"
+            source.write_text(text, encoding="utf-8")
+            return self.command("--jar", source, "-o", self.root / f"{name}.jar")
+
+        for name, text in self.JAR_SAME.items():
+            with self.subTest(name):
+                result = build(name, text)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                native = self.command(self.root / f"{name}.fw")
+                self.assertEqual(native.returncode, 0, native.stderr)
+                self.assertEqual(run(self.root / f"{name}.jar").replace(f"[{name}] ", ""), native.stdout)
+
+        # The example, with its settings file, an imported module, and the class file itself.
+        hello = self.root / "hello.jar"
+        result = self.command("-j", here.parent / "examples" / "jar" / "hello.fw", "-o", hello)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            run(hello).replace("[hello-flywheel] ", ""),
+            "Hello from Flywheel!!!\n27 reaches 1 in 111 steps\n"
+            "the larger of 3 and 7 is 7, and 2 to the 0.5 is 1.4142135623731\n"
+            "a java.math.BigDecimal keeps its zeros: 1.10\n",
+        )
+        dump = subprocess.run(
+            [javap, "-v", "-cp", str(hello), "hello_flywheel.Main"],
+            capture_output=True, text=True, encoding="utf-8", timeout=60,
+        ).stdout
+        for part in ("major version: 50", "net/fabricmc/api/ModInitializer", "public void onInitialize()",
+                     "public static long collatz(long);", "LineNumberTable", 'SourceFile: "hello.fw"'):
+            self.assertIn(part, dump)
+        with zipfile.ZipFile(hello) as jar:
+            self.assertIsNone(jar.testzip())
+            info = json.loads(jar.read("fabric.mod.json"))
+        self.assertEqual(
+            (info["id"], info["version"], info["entrypoints"]),
+            ("hello-flywheel", "1.0.0", {"main": ["hello_flywheel.Main"]}),
+        )
+
+        # Modules: a Java class is a name of the module that imports it. Overloads, narrowing,
+        # boxing, discarded results, subclasses, and errors raised while running.
+        (self.root / "shapes.fw").write_text(
+            "import java java.math.BigInteger\nimport java java.lang.Integer\nint made = 0\n"
+            "function parse(string s) returns BigInteger\n    made += 1\n    return BigInteger(s)\nend\n"
+            "function hex(int n) returns string\n    return Integer.toHexString(n)\nend\n",
+            encoding="utf-8",
+        )
+        result = build("interop",
+            "import shapes\nimport java java.lang.String as JavaString\nimport java java.util.Objects\n"
+            "import java java.lang.Thread\nimport java java.lang.Math\nimport java java.lang.Character\n"
+            "function show(shapes.BigInteger n) returns string\n    return \"<{n}>\"\nend\n"
+            "print show(shapes.parse(\"123456789012345678901\")), shapes.hex(255), shapes.made\n"
+            "print JavaString.valueOf(true), Objects.hashCode(5), Math.abs(-2.5), Math.abs(-2)\n"
+            "Math.max(1, 2)\nThread.sleep 1\nprint Objects.equals(shapes.parse(\"1\"), shapes.parse(\"1\"))\n"
+            "print shapes.hex(4294967296)\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            run(self.root / "interop.jar").replace("[interop] ", ""),
+            "<123456789012345678901> ff 1\ntrue 5 2.5 2\ntrue\njava.lang.ArithmeticException: integer overflow\n",
+        )
+        for name, text in (("over", "var x = 9223372036854775807\nx += 1"), ("zero", "var z = 0\nprint 1 // z"),
+                           ("cast", "print int(1e30)"), ("power", "print 2 ** 64")):
+            self.assertEqual(build(name, text).returncode, 0)
+        self.assertEqual(
+            run(*(self.root / f"{n}.jar" for n in ("over", "zero", "cast", "power"))),
+            "java.lang.ArithmeticException: long overflow\njava.lang.ArithmeticException: / by zero\n"
+            "java.lang.ArithmeticException: floating to integer cast out of range\n"
+            "java.lang.ArithmeticException: long overflow\n",
+        )
+
+        def rejected(case):
+            number, (text, where, message) = case
+            return text, where, message, build(f"bad{number}", text)
+
+        (self.root / "native.c").write_text("int one(void) { return 1; }\n", encoding="utf-8")
+        with ThreadPoolExecutor(4) as pool:
+            for text, where, message, result in pool.map(rejected, enumerate(self.JAR_ERRORS)):
+                with self.subTest(text):
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertIn(message, result.stderr)
+                    self.assertRegex(result.stderr, r"bad\d+\.fw:" + re.escape(where))
+
+        # Settings, flags, and natively compiled programs.
+        self.source.write_text("print 1\n", encoding="utf-8")
+        for settings, message in (("# Jar\n\n> id = Not OK\n", "cannot be a jar id"),
+                                  ("# Jar\n\n> colour = red\n", "unknown jar setting 'colour'")):
+            (self.root / "jar.cw").write_text(settings, encoding="utf-8")
+            result = self.command("--jar", self.source)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(message, result.stderr)
+            self.assertIn("jar.cw:3", result.stderr)
+        (self.root / "jar.cw").write_text("# Jar\n\n> id = fine\n\n# Other\n\n> colour = red\n", encoding="utf-8")
+        self.assertEqual(self.command("--jar", "--check", self.source).returncode, 0)
+        self.assertEqual(self.command("--jar", "--run", self.source).returncode, 2)
+        self.source.write_text("import java java.lang.Math\nprint Math.max(1, 2)\n", encoding="utf-8")
+        result = self.command(self.source)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("import java java.lang.Math needs --jar", result.stderr)
 
     def test_process_streams(self):
         script = "import os, sys; print(sys.stdin.readline().strip()); print(os.environ['FW_PROCESS_TEST']); print('child error', file=sys.stderr)"

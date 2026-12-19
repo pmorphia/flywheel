@@ -230,9 +230,12 @@ struct Program {
     // Components declared `void component`: used like void elements, with no children.
     std::set<std::string> voidComponents;
     std::map<std::string, std::string> imports;
-    // Native imports by alias: "c", "cxx", "rust", or "zig" (absent for Flywheel modules).
+    // Native imports by alias: "c", "cxx", "rust", "zig", or "java" (absent for Flywheel modules).
     std::map<std::string, std::string> importKinds;
     std::vector<ForeignModule> foreign; // merged program: every natively imported module
+    // Merged program: Java classes named by `import java a.b.C`, and where the first import is.
+    // Expressions and types spell them $java$a.b.C. Only --jar compiles them (src/jvm.cpp).
+    std::map<std::string, Location> javaClasses;
     std::vector<std::string> importOrder;
     std::map<std::string, Location> importLocations;
     bool html = false;

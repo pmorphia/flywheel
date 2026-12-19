@@ -9,6 +9,7 @@ Every `flywheel` command is a flag. Without a mode flag, the source file is comp
 | `-r`, `--run` | compile and run (the default) |
 | `-b`, `--build` | write an executable (`-o FILE`) |
 | `-w`, `--web` | build for the browser: `FILE.html`, `.js`, `.wasm`, and `.data` (see [the web](web.md)) |
+| `-j`, `--jar` | build a `.jar` for Fabric Loader (experimental, see [Jars](#jars)) |
 | `-c`, `--check` | type-check without running (`--emit-ir FILE`) |
 | `-d`, `--desktop` | show the returned page in a window |
 | `-s`, `--serve` | serve the returned page over HTTP (`--port N`, `--host H`) |
@@ -247,6 +248,71 @@ Flywheel runtime error: Oops: bad
 Values longer than 120 characters are shortened. Both accept the options of running.
 
 The [`flywheel` module](../stdlib/README.md#flywheel) does the same from inside a program: `flywheel.run("other.fw")` runs another file and returns its top-level return value instead of exiting.
+
+## Jars
+
+`flywheel --jar file.fw` (`-j`) compiles a program to Java bytecode and writes `file.jar` in the working directory (`-o FILE` names another place), which [Fabric Loader](https://fabricmc.net) loads like any other. **It is experimental**: it has its own small compiler backend, which supports a subset of the language. Anything else is a compile error that names the construct (`an array is not supported with --jar yet`). `--jar --check` (`-jc`) only reports errors.
+
+```flywheel
+import java java.lang.Math
+
+function greeting(string name) returns string
+    return "Hello, {name}! {Math.max(3, 7)}"
+end
+print greeting("Flywheel")
+```
+
+The top-level statements run once, when the loader initializes the jar, and `print` writes a line to its log. To build and use one:
+
+1. Write the program, and beside it a `jar.cw` with its settings (below).
+2. `flywheel --jar hello.fw`
+3. Copy `hello.jar` where your Fabric Loader installation looks for jars and start it. The log shows the printed lines under the jar's id.
+
+`examples/jar/hello.fw` is a complete example.
+
+### Settings
+
+`jar.cw`, in the source file's directory, is a [Cogwheel](../stdlib/README.md) file whose `Jar` section describes the jar. Every entry, and the file, may be left out:
+
+```markdown
+# Jar
+
+> id = hello
+
+> name = Hello
+
+> version = 1.0.0
+```
+
+| Entry | Meaning | Default |
+|---|---|---|
+| `id` | 2 to 64 of `a-z`, `0-9`, `-` and `_`, starting with a letter | the source file's name |
+| `name`, `description` | shown to people | the id; none |
+| `version` | the jar's version | `0.1.0` |
+| `class` | the Java class the program becomes | `<id>.Main` |
+| `classpath` | jars and directories, separated by commas and relative to `jar.cw`, in which `import java` also looks for classes | only the JDK |
+
+### Java classes
+
+`import java java.lang.Math` (or `import java java.util.ArrayList as List`) names a Java class, like the other [native imports](modules.md#native-imports-c-c-rust-and-zig). `Math.max(1, 2)` calls a public static method, and `List()` constructs an object. The class is also a type (`function show(List items)`), and belongs to the module that imports it, so other modules reach it as `shapes.List`.
+
+Arguments pick the overload that needs the least conversion. An `int` (64 bits) fits `long`, `int` (checked: `ArithmeticException` when it is too large), `double`, and `float`; a `double` also fits `float`; numbers and bools are boxed for parameters that take objects; objects fit the classes and interfaces they extend. Results become `int`, `float`, `double`, `bool`, `string`, or the Java class; a result of another type (an array) can only be dropped.
+
+Building needs a JDK when a program imports Java classes: `javap`, from `JAVA_HOME` or `PATH`, describes them. Programs with `import java` compile only with `--jar`. The jar needs Java 21 or later.
+
+### What works
+
+| Works | Not yet |
+|---|---|
+| functions, defaults, named arguments, inferred results, recursion | lambdas, functions as values, generics |
+| `int`, `float`, `double`, `bool`, `string`, Java objects | arrays, maps, sets, tuples, `char`, optional values, `null` |
+| arithmetic (checked, as natively), comparisons, `and`/`or`/`not`, `x if c else y` | `in`, `is`, `as`, `otherwise`, units |
+| `+` and interpolation of strings, casts between numbers and to `string` | string methods, indexing, format specs |
+| `if`, `unless`, `while`, `for` over ranges, `break`, `continue` | `for` over collections, `match`, `try`, `throw`, `defer` |
+| top-level variables, importing your own modules | classes, structs, enums, markup, the standard library |
+| Java static methods and constructors | Java instance methods and fields, static methods of interfaces |
+
+Output and arithmetic match a native build. Errors are Java exceptions (`ArithmeticException` for overflow and division by zero), with Flywheel line numbers for the main file.
 
 ## Source code and URLs
 

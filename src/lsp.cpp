@@ -1,6 +1,7 @@
 // A small Language Server Protocol implementation: diagnostics from the compiler's semantic
 // check and whole-document formatting. Messages are JSON-RPC over stdin/stdout.
 #include "flywheel/frontend.hpp"
+#include "flywheel/jvm.hpp"
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
@@ -1443,7 +1444,10 @@ struct Server {
             Options options;
             options.entry = "check"; // like `flywheel --check`: markup may be returned at top level
             options.warnings = &warnings;
-            compile(program, path, options);
+            if (program.javaClasses.empty())
+                compile(program, path, options);
+            else // `import java`: a program for --jar
+                compileJar(program, path, "", true);
             for (auto &w : warnings)
                 if (w.loc.file.empty() || canonical(w.loc.file) == canonical(path))
                     add(w.loc.line, w.loc.column, w.what(), 2);
