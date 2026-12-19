@@ -318,7 +318,7 @@ hello.Main.start(new String[0]);              // runs the top-level statements
 String text = hello.Main.greeting("Java", 2); // calls functions
 ```
 
-An error that a function does not catch becomes a `FlywheelError`, a `RuntimeException`. After `start` returns, global variables keep their values and spawned tasks go on running. Call the program from one thread at a time.
+An error that a function does not catch becomes a `FlywheelError`, a `RuntimeException`. After `start` returns, global variables keep their values and spawned tasks go on running. Several Java threads may call the program at once; they share its data as spawned tasks do.
 
 ## Source code and URLs
 

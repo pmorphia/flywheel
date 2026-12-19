@@ -54,7 +54,7 @@ public final class Launch {
             throw Core.rethrow(t);
         }
         Out.flush();
-        if (status != 0 && Core.failed())
+        if (Core.failed())
             throw Report.take();
     }
     /** Java code is calling a function of the program. */

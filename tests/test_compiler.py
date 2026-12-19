@@ -3930,19 +3930,24 @@ no
             manifest = jar.read("META-INF/MANIFEST.MF").decode()
             self.assertIn("Main-Class: hello_flywheel.Main\r\n", manifest)
             self.assertIn("Implementation-Version: 1.0.0\r\n", manifest)
+        self.assertEqual(build("broken", 'int[] xs = []\nprint xs[2]\n').returncode, 0)
         (self.root / "Use.java").write_text(
             "public class Use { public static void main(String[] a) {\n"
             "    hello_flywheel.Main.start(new String[0]);\n"
             '    System.out.println(hello_flywheel.Main.greeting("Java", 2) + hello_flywheel.Main.collatz(6));\n'
             "    try { hello_flywheel.Main.collatz(-9223372036854775807L); } catch (RuntimeException e) {\n"
-            '        System.out.println(e.getMessage()); }\n} }\n', encoding="utf-8")
-        built = subprocess.run([javac, "-cp", str(hello), "-d", str(self.root), str(self.root / "Use.java")],
+            '        System.out.println(e.getMessage()); }\n'
+            "    try { broken.Main.start(new String[0]); } catch (RuntimeException e) {\n"
+            '        System.out.println(e.getMessage() + " " + e.getStackTrace()[0].getLineNumber()); }\n} }\n', encoding="utf-8")
+        built = subprocess.run([javac, "-cp", os.pathsep.join((str(hello), str(self.root / "broken.jar"))), "-d", str(self.root), str(self.root / "Use.java")],
                                capture_output=True, text=True, timeout=120)
         self.assertEqual(built.returncode, 0, built.stderr)
-        result = subprocess.run([java, "-cp", os.pathsep.join((str(hello), str(self.root))), "Use"],
+        result = subprocess.run([java, "-cp", os.pathsep.join((str(hello), str(self.root / "broken.jar"), str(self.root))), "Use"],
                                 capture_output=True, text=True, encoding="utf-8", timeout=120)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.splitlines()[-2:], ["Hello from Java!!8", "NumericError: integer overflow"])
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(result.stdout.splitlines()[-3:], ["Hello from Java!!8", "NumericError: integer overflow",
+                                                           "IndexError: index out of bounds 2"])
 
         def rejected(case):
             number, (text, where, message) = case

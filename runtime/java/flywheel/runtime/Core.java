@@ -456,6 +456,8 @@ public final class Core {
         return value instanceof Obj ? ((Obj) value).text : value == null ? "" : Text.bytes(value.toString());
     }
     public static void fw_error_report() {
+        if (Launch.embedded())
+            return; // Launch.start throws it
         Report.uncaught();
     }
     public static Object fw_error_value(Frame f) {
