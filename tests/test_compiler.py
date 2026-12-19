@@ -3792,6 +3792,9 @@ print count2
         java, javac, javap = (shutil.which(t) for t in ("java", "javac", "javap"))
         if not (java and javac and javap):
             self.skipTest("a JDK is not installed")
+        version = re.search(r"javac (\d+)", subprocess.run([javac, "-version"], capture_output=True, text=True).stdout)
+        if not version or int(version[1]) < 21:
+            self.skipTest("the jars need Java 21")
         here = Path(__file__).resolve().parent
         classes = self.root / "harness"
         built = subprocess.run(

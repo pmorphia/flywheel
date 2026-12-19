@@ -1405,7 +1405,7 @@ end
                 return std::string("<source>");
             std::error_code error;
             auto full = std::filesystem::weakly_canonical(std::filesystem::path(file), error);
-            return error ? file : full.string();
+            return error ? file : full.generic_string();
         };
         auto pseudo = [](const std::string &file) {
             return file.empty() || file[0] == '<' || file.find("://") != std::string::npos;
@@ -1439,8 +1439,8 @@ end
             if (relocatable)
                 return located(1, pseudo(file) ? std::string() : file);
             if (pseudo(file))
-                return literal(std::filesystem::current_path().string());
-            return literal(std::filesystem::path(file).parent_path().string());
+                return literal(std::filesystem::current_path().generic_string());
+            return literal(std::filesystem::path(file).parent_path().generic_string());
         }
         if (name == "__line__")
             return Val{i64(e.loc.line), Ty{"i64"}};
