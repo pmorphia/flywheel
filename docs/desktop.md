@@ -90,6 +90,12 @@ Page JavaScript calls a binding with one argument and receives a Promise. A sing
 
 Handlers and bindings run on the thread that called `run`, one at a time. An uncaught Flywheel error in a callback closes the windows and propagates from `run` as an ordinary error.
 
+## Frame rate on Linux
+
+WebKitGTK draws pages 60 times a second or a little more, but only 30 times while the system is in its power-saver profile. A program whose page moves all the time, such as an editor or a game, can ask for the full rate: start it with `FLYWHEEL_FULL_RATE=1` in its environment. It uses more power, and changes nothing outside the program.
+
+WebKitGTK also draws a frame inside the page (`<iframe>`) from another origin only 30 times a second until it is clicked.
+
 ## Errors and lifetime
 
 Dimensions must be positive signed 32-bit values. Titles and rendered HTML cannot contain NUL bytes. Invalid values, a missing backend, a missing display/WebView2 runtime, or native webview failures raise `DesktopError`. Backend modules stay loaded until process exit because GUI frameworks register process-wide types. On Linux, relative resource URLs such as `<img src="image.jpg">` resolve against the working directory, as the program's own file paths do; on Windows they have no filesystem base, so use absolute URLs there.

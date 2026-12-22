@@ -408,6 +408,40 @@ print "closed", frames, total >= 0.0
         # reordered list item are the same nodes as before the re-renders.
         assert result.stdout.splitlines() == ["report 6 true 3 cxa typed", "closed 6 true"], result.stdout
     print("desktop frame callbacks and in-place re-rendering OK")
+    full_rate(compiler)
+
+
+def full_rate(compiler):
+    """The backend is also a GIO module, which hides the power-saver profile only when asked to."""
+    backend = Path(compiler).parent / "libflywheel_desktop.so"
+    if not backend.exists():
+        return
+    script = """import ctypes, sys
+gio = ctypes.CDLL("libgio-2.0.so.0")
+gobject = ctypes.CDLL("libgobject-2.0.so.0")
+gio.g_power_profile_monitor_dup_default.restype = ctypes.c_void_p
+gobject.g_type_name_from_instance.restype = ctypes.c_char_p
+gobject.g_type_name_from_instance.argtypes = [ctypes.c_void_p]
+gio.g_power_profile_monitor_get_power_saver_enabled.argtypes = [ctypes.c_void_p]
+monitor = gio.g_power_profile_monitor_dup_default()
+print(gobject.g_type_name_from_instance(monitor).decode(),
+      gio.g_power_profile_monitor_get_power_saver_enabled(monitor))
+"""
+    for value, expected in (("1", True), ("", False)):
+        result = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env={
+                **os.environ,
+                "FLYWHEEL_FULL_RATE": value,
+                "GIO_EXTRA_MODULES": str(backend.parent),
+            },
+        )
+        assert result.returncode == 0, result.stderr
+        assert (result.stdout.split() == ["FwPowerProfile", "0"]) == expected, result.stdout
+    print("desktop full frame rate OK")
 
 
 if __name__ == "__main__":

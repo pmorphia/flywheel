@@ -1,5 +1,6 @@
 // Desktop backend for Linux/BSD, written directly against GTK and WebKitGTK (GTK 3 with
 // webkit2gtk-4.0/4.1, or GTK 4 with webkitgtk-6.0); it needs no third-party wrapper library.
+#include <dlfcn.h>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -167,6 +168,25 @@ void avoidDmabufBug() {
 #endif
 }
 
+// WebKit draws at most 30 frames a second while the system is in its power-saver profile. With
+// FLYWHEEL_FULL_RATE=1 WebKit's processes load this library as a GIO module too (see the end of the
+// file); it answers the question for the profile with "not saving power".
+void askForFullRate() {
+    auto wanted = g_getenv("FLYWHEEL_FULL_RATE");
+    Dl_info self{};
+    if (!wanted || std::string(wanted) != "1" ||
+        !dladdr(reinterpret_cast<void *>(&askForFullRate), &self) || !self.dli_fname)
+        return;
+    std::error_code ec;
+    auto file = std::filesystem::absolute(self.dli_fname, ec);
+    if (ec)
+        return;
+    auto directories = file.parent_path().string();
+    if (auto before = g_getenv("GIO_EXTRA_MODULES"); before && *before)
+        directories += std::string(":") + before;
+    g_setenv("GIO_EXTRA_MODULES", directories.c_str(), TRUE);
+}
+
 std::string bridgeFor(const fw_desktop_window_v2 &spec) {
     std::string names = "[";
     for (int b = 0; b < spec.binding_count; ++b)
@@ -268,6 +288,7 @@ void closeAll(Session &session) {
 extern "C" FW_DESKTOP_EXPORT int fw_desktop_run_v2(const fw_desktop_window_v2 *windows, int count,
                                                    const fw_desktop_host_v2 *host, char *error,
                                                    size_t capacity) {
+    askForFullRate();
 #if GTK_MAJOR_VERSION >= 4
     if (!gtk_init_check())
 #else
@@ -283,3 +304,45 @@ extern "C" FW_DESKTOP_EXPORT int fw_desktop_run_v2(const fw_desktop_window_v2 *w
     closeAll(session);
     return 0;
 }
+
+// The GIO module that askForFullRate() offers: a power profile monitor that never saves.
+#if GLIB_CHECK_VERSION(2, 70, 0)
+struct FwPowerProfile {
+    GObject parent;
+};
+struct FwPowerProfileClass {
+    GObjectClass parent;
+};
+static void fw_power_profile_initable(GInitableIface *interface) {
+    interface->init = [](GInitable *, GCancellable *, GError **) -> gboolean { return TRUE; };
+}
+G_DEFINE_DYNAMIC_TYPE_EXTENDED(FwPowerProfile, fw_power_profile, G_TYPE_OBJECT, 0,
+                               G_IMPLEMENT_INTERFACE_DYNAMIC(G_TYPE_INITABLE,
+                                                             fw_power_profile_initable)
+                                   G_IMPLEMENT_INTERFACE_DYNAMIC(G_TYPE_POWER_PROFILE_MONITOR,
+                                                                 nullptr))
+static void fw_power_profile_class_init(FwPowerProfileClass *type) {
+    auto object = G_OBJECT_CLASS(type);
+    object->get_property = [](GObject *, guint, GValue *value, GParamSpec *) {
+        g_value_set_boolean(value, FALSE);
+    };
+    g_object_class_override_property(object, 1, "power-saver-enabled");
+}
+static void fw_power_profile_class_finalize(FwPowerProfileClass *) {}
+static void fw_power_profile_init(FwPowerProfile *) {}
+
+extern "C" FW_DESKTOP_EXPORT void g_io_module_load(GIOModule *module) {
+    auto wanted = g_getenv("FLYWHEEL_FULL_RATE");
+    if (!wanted || std::string(wanted) != "1")
+        return;
+    g_type_module_use(G_TYPE_MODULE(module));
+    fw_power_profile_register_type(G_TYPE_MODULE(module));
+    g_io_extension_point_implement(G_POWER_PROFILE_MONITOR_EXTENSION_POINT_NAME,
+                                   fw_power_profile_get_type(), "flywheel", 1000);
+}
+extern "C" FW_DESKTOP_EXPORT void g_io_module_unload(GIOModule *) {}
+extern "C" FW_DESKTOP_EXPORT char **g_io_module_query(void) {
+    const char *points[] = {G_POWER_PROFILE_MONITOR_EXTENSION_POINT_NAME, nullptr};
+    return g_strdupv(const_cast<char **>(points));
+}
+#endif
