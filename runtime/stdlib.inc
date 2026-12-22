@@ -1618,7 +1618,7 @@ Object *fw_net_connect(Frame *frame, Object *host, int64_t port, double timeout)
         resolveAddresses(list, requireString(host)->text, port, false);
         int code = 0;
         for (auto a = list.head; a; a = a->ai_next) {
-            Socket s = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+            Socket s = openSocket(a->ai_family, a->ai_socktype, a->ai_protocol);
             if (s == invalidSocket) {
                 code = socketError();
                 continue;
@@ -1641,7 +1641,7 @@ Object *fw_net_listen(Frame *frame, Object *host, int64_t port) {
         resolveAddresses(list, requireString(host)->text, port, true);
         int code = 0;
         for (auto a = list.head; a; a = a->ai_next) {
-            Socket s = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+            Socket s = openSocket(a->ai_family, a->ai_socktype, a->ai_protocol);
             if (s == invalidSocket) {
                 code = socketError();
                 continue;
@@ -1669,7 +1669,7 @@ Object *fw_net_accept(Frame *frame, Object *listener) {
         auto &resource = socketOf(listener, true);
         Socket client;
         do
-            client = accept(resource.socket, nullptr, nullptr);
+            client = acceptSocket(resource.socket, nullptr, nullptr);
         while (client == invalidSocket && interrupted());
         if (client == invalidSocket)
             fail("accept failed: " + socketMessage(socketError()), "NetworkError");
@@ -1855,7 +1855,7 @@ Object *fw_net_udp(Frame *frame, Object *host, int64_t port) {
         resolveAddresses(list, name, port, true, SOCK_DGRAM);
         int code = 0;
         for (auto a = list.head; a; a = a->ai_next) {
-            Socket s = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+            Socket s = openSocket(a->ai_family, a->ai_socktype, a->ai_protocol);
             if (s == invalidSocket) {
                 code = socketError();
                 continue;

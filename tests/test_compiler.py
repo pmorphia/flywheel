@@ -4208,6 +4208,33 @@ no
         self.assertIn("    2 | print count + missing\n      |               ^^^^^^^\n", result.stderr)
         self.assertIn("case.fly:2:15: error:", self.command("--error", self.source).stderr)
 
+    def test_sockets_stay_out_of_child_processes(self):
+        import socket
+
+        # The child outlives the connection. The peer must see it close anyway.
+        self.source.write_text(
+            "import io\nimport net\nimport os\n"
+            'var server = net.listen("127.0.0.1", 0)\nprint server.port()\nio.flush()\n'
+            "var client = server.accept()\n"
+            f"int pid = os.process([{json.dumps(sys.executable)}, \"-c\", \"import time; time.sleep(30)\"]).start()\n"
+            'client.close()\nserver.close()\ninput()\nos.kill(pid)\n',
+            encoding="utf-8",
+        )
+        exe = self.root / ("sockets.exe" if os.name == "nt" else "sockets")
+        result = self.command("--build", self.source, "-o", exe)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        process = subprocess.Popen(
+            [str(exe)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+        )
+        try:
+            port = int(process.stdout.readline())
+            with socket.create_connection(("127.0.0.1", port), timeout=10) as peer:
+                self.assertEqual(peer.recv(1), b"")
+            with self.assertRaises(OSError):
+                socket.create_connection(("127.0.0.1", port), timeout=2)
+        finally:
+            process.communicate("\n", timeout=20)
+
     def test_http(self):
         import http.client
         import socket

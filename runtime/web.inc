@@ -793,7 +793,7 @@ bool serveLoop(HttpRuntime &state, std::mutex *gate = nullptr,
                 sockaddr_storage peer{};
                 socklen_t peerLength = sizeof(peer);
                 SocketOwner client(
-                    accept(server.socket.value, reinterpret_cast<sockaddr *>(&peer), &peerLength));
+                    acceptSocket(server.socket.value, reinterpret_cast<sockaddr *>(&peer), &peerLength));
                 if (client.value == invalidSocket)
                     break;
                 setNonBlocking(client.value);
@@ -881,7 +881,7 @@ HttpServer &listener(int64_t port, const std::string &host) {
     if (getaddrinfo(host.c_str(), service.c_str(), &hints, &found) != 0 || !found)
         fail("cannot resolve HTTP host '" + host + "'");
     std::unique_ptr<addrinfo, void (*)(addrinfo *)> addresses(found, freeaddrinfo);
-    SocketOwner socketOwner(socket(found->ai_family, SOCK_STREAM, 0));
+    SocketOwner socketOwner(openSocket(found->ai_family, SOCK_STREAM, 0));
     auto socket = socketOwner.value;
     if (socket == invalidSocket)
         fail("cannot create HTTP socket");

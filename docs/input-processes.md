@@ -70,7 +70,7 @@ On POSIX all stages run at once. On Windows stages run one after another, each f
 | `os.shell(string)` | `/bin/sh -c` on POSIX; system `cmd.exe /d /s /c` on Windows | `int` |
 | `os.command(string[])` | First item is the executable, remaining items are individual arguments | `int` |
 
-Both wait for the child and inherit standard input, output, error, environment, and working directory, returning the exit status. Flywheel flushes pending output before launching any process.
+Both wait for the child and inherit standard input, output, error, environment, and working directory, returning the exit status. Flywheel flushes pending output before launching any process. Sockets the program has open are not passed on to child processes, so a connection closes when the program closes it, even while a child runs.
 
 Every argument is passed separately: spaces, empty strings, quotes, Unicode, and shell punctuation remain part of that argument, and nothing is expanded or split. Only `os.shell` interprets shell syntax. Embedded NUL bytes are rejected. Invalid arguments and launch/wait failures raise `ProcessError`; a nonzero exit is returned normally.
 

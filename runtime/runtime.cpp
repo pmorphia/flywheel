@@ -1942,9 +1942,23 @@ constexpr Socket invalidSocket = INVALID_SOCKET;
 void closeSocket(Socket s) {
     closesocket(s);
 }
+// Sockets that child processes do not inherit: a connection stays open while any process holds it,
+// so the other side would wait for as long as the child runs.
+Socket ownSocket(Socket s) {
+    if (s != INVALID_SOCKET)
+        SetHandleInformation(reinterpret_cast<HANDLE>(s), HANDLE_FLAG_INHERIT, 0);
+    return s;
+}
+Socket openSocket(int family, int type, int protocol) {
+    return ownSocket(socket(family, type, protocol));
+}
+Socket acceptSocket(Socket listener, sockaddr *peer, socklen_t *length) {
+    return ownSocket(accept(listener, peer, length));
+}
 } // namespace
 #else
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <sys/select.h>
 #include <sys/socket.h>
@@ -1954,6 +1968,29 @@ using Socket = int;
 constexpr Socket invalidSocket = -1;
 void closeSocket(Socket s) {
     close(s);
+}
+// Sockets that child processes do not inherit: a connection stays open while any process holds it,
+// so the other side would wait for as long as the child runs. Linux sets this together with
+// opening them, so that a process started by another thread cannot get in between.
+Socket openSocket(int family, int type, int protocol) {
+#ifdef __linux__
+    return socket(family, type | SOCK_CLOEXEC, protocol);
+#else
+    Socket s = socket(family, type, protocol);
+    if (s != invalidSocket)
+        fcntl(s, F_SETFD, FD_CLOEXEC);
+    return s;
+#endif
+}
+Socket acceptSocket(Socket listener, sockaddr *peer, socklen_t *length) {
+#ifdef __linux__
+    return accept4(listener, peer, length, SOCK_CLOEXEC);
+#else
+    Socket s = accept(listener, peer, length);
+    if (s != invalidSocket)
+        fcntl(s, F_SETFD, FD_CLOEXEC);
+    return s;
+#endif
 }
 } // namespace
 #endif

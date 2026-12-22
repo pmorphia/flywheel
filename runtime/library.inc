@@ -1559,7 +1559,7 @@ HttpResult httpOnce(const std::string &method, const Url &url, const std::string
     resolveAddresses(list, url.host, url.port, false);
     int code = 0;
     for (auto a = list.head; a; a = a->ai_next) {
-        Socket s = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+        Socket s = openSocket(a->ai_family, a->ai_socktype, a->ai_protocol);
         if (s == invalidSocket) {
             code = socketError();
             continue;
