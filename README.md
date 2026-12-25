@@ -2,11 +2,11 @@
 
 A C++20 compiler that turns Flywheel source into LLVM IR, native object files, and executables. Native markup and components become compiled element construction with escaped HTML serialization. Programs require neither Python nor a runtime interpreter.
 
-Flywheel is currently in its **beta** phase: version **2.39 (beta-39)** (`flywheel --version`).
+Flywheel is currently in its **beta** phase: version **2.40 (beta-40)** (`flywheel --version`).
 
 ## Why Flywheel
 
-- **Readable like a script, ships like C++.** Code reads with `print`, `match`, `when`, and `end`-closed blocks, and compiles through LLVM to a standalone native executable. You don't need an interpreter or a runtime to install.
+- **Readable like a script, ships like C++.** Code reads with `print`, `match`, `when`, and blocks closed by `end` or written in `{ }`, and compiles through LLVM to a standalone native executable. You don't need an interpreter or a runtime to install.
 - **Markup is part of the language.** `<ul>{items.map(...)}</ul>` is a typed expression with escaped HTML serialization. The same file can be printed, exported, served over HTTP (`--serve`), or shown in a native desktop window (`--desktop`).
 - **The compiler catches more mistakes.** Units of measure (`100m + 10s` is a compile error), nullable types with narrowing, exhaustive `match`, and monomorphized generics are all checked when you compile.
 - **Memory is freed predictably.** Reference counting frees values as soon as they're unused, a cycle collector cleans up cycles, and games can choose when collection runs (`gc.step`, `gc.pause`).

@@ -278,6 +278,7 @@ std::vector<Token> navigationTokens(const std::string &text) {
     } catch (const Error &) {
         return out;
     }
+    auto names = keywordNames(tokens);
     for (auto &t : tokens) {
         out.push_back(t);
         if (t.kind != "string")
@@ -297,7 +298,7 @@ std::vector<Token> navigationTokens(const std::string &text) {
                 ++j;
             }
             try {
-                for (auto inner : lex(t.text.substr(i + 1, j - i - 2))) {
+                for (auto inner : lex(t.text.substr(i + 1, j - i - 2), names)) {
                     if (inner.kind == "eof" || inner.kind == "nl")
                         continue;
                     inner.loc.line = t.loc.line;

@@ -11,6 +11,12 @@ namespace {
 bool start(unsigned char c) {
     return std::isalpha(c) || c == '_';
 }
+std::string lowered(std::string s) {
+    for (char &c : s)
+        if (c >= 'A' && c <= 'Z')
+            c = static_cast<char>(c - 'A' + 'a');
+    return s;
+}
 bool part(unsigned char c) {
     return std::isalnum(c) || c == '_';
 }
@@ -82,7 +88,7 @@ bool markupArgumentStart(const std::string &source, size_t p) {
         size_t begin = p;
         name();
         static const std::set<std::string> operators = {"and", "or", "not", "in", "is", "as"};
-        if (operators.count(source.substr(begin, p - begin)))
+        if (operators.count(lowered(source.substr(begin, p - begin))))
             return false;
         space();
         if (p < source.size() &&
@@ -155,13 +161,14 @@ bool identifierPart(char c) {
 }
 std::set<std::string> scanVoidComponents(const std::string &s) {
     std::set<std::string> out;
-    for (size_t p = s.find("void"); p != std::string::npos; p = s.find("void", p + 4)) {
+    auto lower = lowered(s); // keywords are read in any case
+    for (size_t p = lower.find("void"); p != std::string::npos; p = lower.find("void", p + 4)) {
         if (p > 0 && identifierPart(s[p - 1]))
             continue;
         size_t q = p + 4, gap = q;
         while (q < s.size() && (s[q] == ' ' || s[q] == '\t'))
             ++q;
-        if (q == gap || s.compare(q, 9, "component") != 0)
+        if (q == gap || lower.compare(q, 9, "component") != 0)
             continue;
         q += 9;
         gap = q;
@@ -465,8 +472,114 @@ std::string entities(const std::string &text, Location l) {
     }
     return out;
 }
+// The reserved words. They are read in any case (`If`, `ELSE`); see keywordNames for the
+// capitalized names that stay names.
+const std::set<std::string> &reservedWords() {
+    static const std::set<std::string> words = {
+        "import",  "as",      "var",  "const", "class",    "function", "component",
+        "returns", "return",  "if",   "else",     "while",    "do",
+        "for",     "in",      "end",  "break", "continue", "try",      "catch",
+        "finally", "throw",   "this", "attr",  "true",     "false",    "null",
+        "void", "weak",  "and",      "or",       "not",
+        "enum",    "interface", "extends", "implements", "match", "case", "super", "is", "which",
+        "elements", "defer", "unless", "otherwise"};
+    return words;
+}
+// Words that are keywords only where one is expected (`run`, `when`, `struct`, ...).
+const std::set<std::string> &softWords() {
+    static const std::set<std::string> words = {
+        "run", "when", "with", "spawn", "assert", "reactive", "computed", "struct", "error",
+        "unitns", "unit", "unitconv", "constructor", "destructor", "operator", "public", "private",
+        "protected", "static", "readonly"};
+    return words;
+}
+bool capitalized(const std::string &s) {
+    return std::any_of(s.begin(), s.end(), [](char c) { return c >= 'A' && c <= 'Z'; });
+}
+std::vector<Token> lexTokens(const std::string &source, const std::set<std::string> &names);
 } // namespace
-std::vector<Token> lex(const std::string &source) {
+// Keywords are read in any case, but a program may have names that differ from a keyword only in
+// case: `class Match`, `const int END = 3`, `import java net.x.Component`. A capitalized spelling
+// that stands anywhere in the file where only a name can (declared, imported, after `returns` or
+// `extends`, before `=`, ...) is that name in the whole file.
+std::set<std::string> keywordNames(const std::vector<Token> &tokens) {
+    std::set<std::string> names;
+    static const std::set<std::string> declares = {"class", "struct", "interface", "enum", "function",
+                                                   "component", "extends", "implements"};
+    static const std::set<std::string> types = {"returns", "as", "is"};
+    // These stand after `returns`, `as`, and `is`, or in an argument list, as keywords.
+    static const std::set<std::string> values = {"true", "false", "null", "this", "super", "not",
+                                                 "void", "function", "weak", "attr"};
+    // Keywords that make likely type names: `Match m = ...`, `Component c)`, `Match[] all`.
+    static const std::set<std::string> nouns = {"class", "component", "match", "function",
+                                                "interface", "enum", "elements", "case"};
+    bool importing = false;
+    for (size_t i = 0; i + 1 < tokens.size(); ++i) {
+        auto &t = tokens[i];
+        if (t.kind == "nl")
+            importing = importing && t.depth > 0;
+        if (t.kind != "id")
+            continue;
+        auto word = lowered(t.text);
+        const Token *before = i ? &tokens[i - 1] : nullptr;
+        if (word == "import" && (!before || before->kind == "nl" || lowered(before->text) == "public")) {
+            importing = true;
+            continue;
+        }
+        if (word == t.text || (!reservedWords().count(word) && !softWords().count(word)) ||
+            (before && before->kind == "op" && before->text == "." && !importing))
+            continue;
+        auto op = [&](size_t n, const char *text) {
+            return i + n < tokens.size() && tokens[i + n].kind == "op" && tokens[i + n].text == text;
+        };
+        bool value = values.count(word) > 0;
+        bool named = importing && word != "as";
+        if (before && before->kind == "id")
+            named = named || declares.count(lowered(before->text)) ||
+                    (!value && types.count(lowered(before->text)));
+        named = named || op(1, "=");
+        // `end)` closes a function in an argument list; `int END)` is a parameter.
+        named = named || (!value && (word != "end" || (before && before->kind == "id")) &&
+                          (op(1, ",") || op(1, ")") || op(1, "]")));
+        named = named || (op(1, ".") && !tokens[i + 1].spaced && word != "this" && word != "super" &&
+                          tokens[i + 2].kind == "id" && !tokens[i + 2].spaced);
+        named = named || (op(1, "?") && !tokens[i + 1].spaced);
+        if (nouns.count(word))
+            named = named || (op(1, "[") && !tokens[i + 1].spaced) ||
+                    (tokens[i + 1].kind == "id" &&
+                     ((op(2, "=") && word != "component") || op(2, ",") || op(2, ")")));
+        if (named)
+            names.insert(t.text);
+    }
+    return names;
+}
+std::vector<Token> lex(const std::string &source, const std::set<std::string> &names) {
+    auto tokens = lexTokens(source, names);
+    bool variants = false;
+    for (auto &t : tokens)
+        variants = variants || (t.kind == "id" && capitalized(t.text) && reservedWords().count(lowered(t.text)));
+    if (!variants)
+        return tokens;
+    auto all = keywordNames(tokens);
+    if (!std::includes(names.begin(), names.end(), all.begin(), all.end())) {
+        // A name does not continue a line or start markup as the keyword would.
+        all.insert(names.begin(), names.end());
+        tokens = lexTokens(source, all);
+    } else
+        all = names;
+    for (size_t i = 0; i < tokens.size(); ++i) {
+        auto &t = tokens[i];
+        // A member keeps its spelling: `Key.End`.
+        if (t.kind != "id" || !capitalized(t.text) || all.count(t.text) ||
+            (i && tokens[i - 1].kind == "op" && tokens[i - 1].text == "."))
+            continue;
+        if (auto word = lowered(t.text); reservedWords().count(word))
+            t.text = word;
+    }
+    return tokens;
+}
+namespace {
+std::vector<Token> lexTokens(const std::string &source, const std::set<std::string> &names) {
     // CRLF line ends (files saved on Windows) read as LF, so multi-line strings and markup
     // text hold "\n" wherever the file was written. Lines and columns stay the same.
     if (source.find("\r\n") != std::string::npos) {
@@ -475,7 +588,7 @@ std::vector<Token> lex(const std::string &source) {
         for (size_t i = 0; i < source.size(); ++i)
             if (!(source[i] == '\r' && i + 1 < source.size() && source[i + 1] == '\n'))
                 lf += source[i];
-        return lex(lf);
+        return lexTokens(lf, names);
     }
     auto voids = scanVoidComponents(source);
     struct Restore {
@@ -520,6 +633,13 @@ std::vector<Token> lex(const std::string &source) {
                 ++loc.column;
         }
     };
+    // A token's word: a keyword in lower case, however it is written.
+    auto word = [&](const Token &t) {
+        if (t.kind != "id" || names.count(t.text) || !capitalized(t.text))
+            return t.text;
+        auto lower = lowered(t.text);
+        return reservedWords().count(lower) ? lower : t.text;
+    };
     auto emit = [&](std::string kind, std::string text, size_t end) {
         bool spaced = p == 0 || std::isspace(static_cast<unsigned char>(source[p - 1]));
         out.push_back({std::move(text), std::move(kind), loc, group, spaced});
@@ -550,8 +670,10 @@ std::vector<Token> lex(const std::string &source) {
         }
         if (c == '\n' || c == ';') {
             // A line ending in a binary operator, comma, or '=' continues on the next line.
-            if (c == '\n' && !group && !out.empty()) {
+            // Inside brackets that matters for the block bodies they may hold.
+            if (c == '\n' && !out.empty()) {
                 auto &last = out.back();
+                auto text = word(last);
                 static const std::set<std::string> joins = {
                     "+",  "-",  "*",  "/",  "//", "%",  "==", "!=", "<=", ">=", "=",  "+=",
                     "-=", "*=", "/=", "//=", "%=", "..", "..<", ",",  "=>", "**", "**=", ".="};
@@ -559,7 +681,7 @@ std::vector<Token> lex(const std::string &source) {
                                 (out[out.size() - 2].text == "." || out[out.size() - 2].text == ":");
                 if ((last.kind == "op" && joins.count(last.text) && !wildcard) ||
                     (last.kind == "id" &&
-                     (last.text == "and" || last.text == "or" || last.text == "otherwise"))) {
+                     (text == "and" || text == "or" || text == "otherwise"))) {
                     advance(p + 1);
                     continue;
                 }
@@ -633,6 +755,7 @@ std::vector<Token> lex(const std::string &source) {
             size_t e = identifierEnd(source, p);
             auto s = source.substr(p, e - p);
             emit("id", s, e);
+            s = word(out.back());
             expected = s == "return" || s == "do" || s == "and" || s == "or" ||
                        s == "not" || s == "in";
             continue;
@@ -677,13 +800,14 @@ std::vector<Token> lex(const std::string &source) {
         if ((c == '+' || c == '-') && p + 1 < source.size() && source[p + 1] == c) {
             auto after = p + 2 < source.size() ? source[p + 2] : '\n';
             bool ends = after == ' ' || after == '\t' || after == '\r' || after == '\n' ||
-                        after == ';' || after == '#';
+                        after == ';' || after == '#' || after == '}';
             bool postfix = !out.empty() && !expected && ends && p > 0 &&
                            source[p - 1] != ' ' && source[p - 1] != '\t' &&
                            (out.back().kind == "id" || out.back().text == ")" ||
                             out.back().text == "]");
-            bool prefix = (out.empty() || out.back().kind == "nl" || out.back().text == "do" ||
-                           out.back().text == "else") &&
+            bool prefix = (out.empty() || out.back().kind == "nl" || word(out.back()) == "do" ||
+                           word(out.back()) == "else" ||
+                           (out.back().kind == "op" && out.back().text == "{")) &&
                           p + 2 < source.size() && letterScalar(static_cast<unsigned char>(after));
             if (postfix || prefix) {
                 emit("op", std::string(2, c), p + 2);
@@ -728,6 +852,7 @@ std::vector<Token> lex(const std::string &source) {
     out.push_back({"", "eof", loc});
     return out;
 }
+} // namespace
 size_t Parser::index(size_t n) {
     int active = bodyDepths.empty() ? 0 : bodyDepths.back();
     size_t i = pos;
@@ -765,15 +890,7 @@ Token Parser::expect(const std::string &s) {
 }
 Token Parser::identifier() {
     auto t = take();
-    static const std::set<std::string> reserved = {
-        "import",  "as",      "var",  "const", "class",    "function", "component",
-        "returns", "return",  "if",   "else",     "while",    "do",
-        "for",     "in",      "end",  "break", "continue", "try",      "catch",
-        "finally", "throw",   "this", "attr",  "true",     "false",    "null",
-        "void", "weak",  "and",      "or",       "not",
-        "enum",    "interface", "extends", "implements", "match", "case", "super", "is", "which",
-        "elements", "defer", "unless", "otherwise"};
-    if (t.kind != "id" || reserved.count(t.text))
+    if (t.kind != "id" || reservedWords().count(t.text))
         throw Error(t.loc, "expected identifier");
     return t;
 }
@@ -781,8 +898,22 @@ void Parser::newlines() {
     while (peek().kind == "nl")
         take();
 }
+// The end of a statement: a line end, or the `}` closing the block it is in.
+bool Parser::ends(size_t n) {
+    auto &t = peek(n);
+    return t.kind == "nl" || t.kind == "eof" || (t.kind == "op" && t.text == "}");
+}
+bool Parser::opensBraces(size_t n) {
+    return peek(n).kind == "op" && peek(n).text == "{";
+}
+// A soft keyword, in any case unless the program has a name spelled that way.
+bool Parser::soft(const std::string &word, size_t n) {
+    auto &t = peek(n);
+    return t.kind == "id" &&
+           (t.text == word || (t.text.size() == word.size() && lowered(t.text) == word && !names.count(t.text)));
+}
 void Parser::finish() {
-    if (peek().kind != "nl" && peek().kind != "eof")
+    if (!ends())
         throw Error(peek().loc, "expected end of statement, got '" + peek().text + "'");
     newlines();
 }
@@ -1037,7 +1168,8 @@ EP Parser::stringExpr(const Token &t) {
                     break;
                 }
             }
-            Parser sub(lex(inner));
+            Parser sub(lex(inner, names));
+            sub.names.insert(names.begin(), names.end());
             auto value = sub.expression();
             if (sub.peek().kind != "eof")
                 throw Error(t.loc, "invalid interpolation expression");
@@ -1095,7 +1227,8 @@ EP Parser::markup() {
     };
     auto embedded = [&]() {
         auto end = braceEnd(s, p);
-        Parser sub(lex(s.substr(p + 1, end - p - 1)));
+        Parser sub(lex(s.substr(p + 1, end - p - 1), names));
+        sub.names.insert(names.begin(), names.end());
         auto value = sub.expression();
         if (sub.peek().kind != "eof")
             throw Error(token.loc, "invalid markup interpolation");
@@ -1456,7 +1589,7 @@ EP Parser::prefixInner() {
                 e = std::move(outer);
             }
         }
-    } else if (t.kind == "id" && t.text == "spawn" && peek(1).kind == "id" &&
+    } else if (soft("spawn") && peek(1).kind == "id" &&
                peek(1).loc.line == t.loc.line) {
         e = spawn();
     } else if (t.kind == "id" && t.text == "function" && peek(1).text == "(") {
@@ -1678,7 +1811,7 @@ EP Parser::operators(EP e, int level) {
     return e;
 }
 EP Parser::outer() {
-    if (peek().text == "spawn" && peek().kind == "id" && peek(1).kind == "id" &&
+    if (soft("spawn") && peek(1).kind == "id" &&
         peek(1).loc.line == peek().loc.line) {
         auto e = expression();
         e->outer = true;
@@ -1744,7 +1877,7 @@ EP Parser::outer() {
         e = expression();
     auto k = peek().kind;
     if ((e->kind == "name" || e->kind == "member") &&
-        (k == "id" || k == "int" || k == "real" || k == "string" || k == "char" || k == "markup" ||
+        ((k == "id" && peek().text != "else") || k == "int" || k == "real" || k == "string" || k == "char" || k == "markup" ||
          peek().text == "[" || grouped || (callable && attachedSign(0)))) {
         auto n = node("call", "", e->loc);
         n->args.push_back(std::move(e));
@@ -1772,10 +1905,152 @@ EP Parser::outer() {
     e->outer = true;
     return e;
 }
-std::vector<SP> Parser::block() {
+// Moves past line ends to the `do`, `run`, or `{` that starts a body, when one follows.
+bool Parser::toBody() {
+    auto saved = pos;
+    newlines();
+    if ((peek().kind == "id" && peek().text == "do") || soft("run") || opensBraces())
+        return true;
+    pos = saved;
+    return false;
+}
+// A block's body starts, after its header: with `{`, on this line or a later one, or with the end
+// of the line, up to `end`. closeBody ends either.
+Parser::Body Parser::openBody() {
+    Body body;
+    auto saved = pos;
+    newlines();
+    if (opensBraces()) {
+        auto t = take();
+        bodyDepths.push_back(t.depth); // line ends inside the braces count again
+        body.braces = true;
+        body.line = t.loc.line;
+        body.depth = t.depth;
+        body.key = {t.loc.line, t.loc.column};
+        newlines();
+        return body;
+    }
+    pos = saved;
+    body.depth = bodyDepths.empty() ? 0 : bodyDepths.back();
+    for (size_t i = pos; i-- > 0;)
+        if (tokens[i].kind != "nl") {
+            body.line = tokens[i].loc.line;
+            body.key = {tokens[i].loc.line, tokens[i].loc.column};
+            break;
+        }
+    finish();
+    return body;
+}
+// Records the lines of a body, whose next token closes it, for the formatter.
+void Parser::recordBody(const Body &body) {
+    auto at = index(0);
+    size_t before = at;
+    while (before > 0 && tokens[before - 1].kind == "nl")
+        --before;
+    int previous = before > 0 ? tokens[before - 1].endLine : 0;
+    bodies[body.key] = {body.line, tokens[at].loc.line, body.depth, body.braces,
+                        previous < tokens[at].loc.line};
+}
+void Parser::closeBody(const Body &body) {
+    recordBody(body);
+    expect(body.braces ? "}" : "end");
+    if (body.braces)
+        bodyDepths.pop_back();
+}
+bool Parser::bodyEnds() {
+    return peek().kind == "eof" || (peek().kind == "id" && peek().text == "end") ||
+           (peek().kind == "op" && peek().text == "}");
+}
+// The body after `do` (up to `end` or a clause such as `else`, which the caller reads) or in
+// braces, closing brace included. True when it was in braces.
+bool Parser::doBody(std::vector<SP> &out, bool takesElse) {
+    toBody();
+    if (!opensBraces())
+        expect("do");
+    auto body = openBody();
+    out = block(takesElse && !body.braces);
+    if (body.braces)
+        closeBody(body);
+    else
+        recordBody(body);
+    return body.braces;
+}
+// Whether the `else` after a body that needs no `end` (`run call` or braces) belongs to its
+// statement; takes the `else` if so. It may stand on a later line. There, inside an `if ... do`
+// that can still take one, an `else` that opens with `do` is that outer statement's:
+//     if a do
+//         if b run f()
+//     else do
+//         g()
+//     end
+bool Parser::elseFollows(bool chain) {
+    auto saved = pos;
+    newlines();
+    bool sameLine = pos == saved;
+    if (peek().text == "else" && peek().kind == "id") {
+        take();
+        auto after = pos;
+        newlines();
+        bool conditional = peek().kind == "id" && (peek().text == "if" || peek().text == "unless");
+        bool opensDo = false;
+        if (elseOpen && !sameLine) {
+            try {
+                if (conditional) {
+                    take();
+                    newlines();
+                    expression();
+                }
+                toBody();
+                opensDo = !soft("run") && !opensBraces(); // `do`, or lines after a bare `else`
+            } catch (const Error &) {
+                opensDo = true;
+            }
+        }
+        pos = after;
+        if (!opensDo && (chain || !conditional))
+            return true;
+    }
+    pos = saved;
+    return false;
+}
+// What follows `else`: `if ...` (a chain), `run call`, or a body, through its `end` or `}`. With
+// nothing else on its line, `else` needs no `do`.
+void Parser::elseBody(std::vector<SP> &out, bool chain) {
+    bool bare = peek().kind == "nl";
+    auto after = pos;
+    newlines();
+    if (chain && peek().kind == "id" && (peek().text == "if" || peek().text == "unless")) {
+        out.push_back(statement());
+        return;
+    }
+    if (runs()) {
+        out = runBody();
+    } else if (bare && !opensBraces() && !(peek().kind == "id" && peek().text == "do")) {
+        pos = after;
+        auto body = openBody();
+        out = block();
+        closeBody(body);
+    } else if (!doBody(out)) {
+        expect("end");
+    }
+    finish();
+}
+// The body of `while`, `for`: `run call`, `do ... end`, or braces.
+std::vector<SP> Parser::loopBody() {
+    std::vector<SP> out;
+    toBody();
+    if (runs())
+        out = runBody();
+    else if (!doBody(out))
+        expect("end");
+    finish();
+    return out;
+}
+std::vector<SP> Parser::block(bool takesElse, bool takesCatch) {
+    FlagScope elses(elseOpen, takesElse), catches(catchOpen, takesCatch);
     std::vector<SP> out;
     newlines();
-    while (peek().kind != "eof" && peek().text != "end" && peek().text != "else" &&
+    while (!bodyEnds() && peek().text != "else" &&
            peek().text != "catch" && peek().text != "finally" && peek().text != "case") {
         out.push_back(statement());
         for (auto &extra : pending)
@@ -1800,7 +2075,7 @@ std::vector<SP> Parser::block() {
     return out;
 }
 bool Parser::runs() {
-    if (peek().text != "run" || peek().kind != "id")
+    if (!soft("run"))
         return false;
     take();
     return true;
@@ -1808,9 +2083,14 @@ bool Parser::runs() {
 // `if/while/for/when ... run call`: the body is one function call, written after `run` with no
 // `end`. It cannot be a keyword statement, a declaration, or an assignment.
 std::vector<SP> Parser::runBody() {
+    Body lines; // a call on the line after `run` is indented as a body
+    lines.line = tokens[pos - 1].loc.line;
+    lines.key = {lines.line, tokens[pos - 1].loc.column};
+    lines.depth = bodyDepths.empty() ? 0 : bodyDepths.back();
+    newlines();
     auto loc = peek().loc;
     static const std::string usage = "'run' expects a function call, such as 'run greet()'";
-    if (peek().kind == "nl" || peek().kind == "eof")
+    if (ends())
         throw Error(loc, usage);
     if (peek().kind == "id") {
         static const std::set<std::string> keywords = {
@@ -1830,47 +2110,32 @@ std::vector<SP> Parser::runBody() {
                                 peek().text == "*=" || peek().text == "/=" ||
                                 peek().text == "//=" || peek().text == "%=" || peek().text == "**=" ||
                                 peek().text == ".=" || peek().text == "++" || peek().text == "--"))
-        throw Error(peek().loc, usage + "; assignments need 'do' ... 'end'");
+        throw Error(peek().loc, usage + "; assignments need 'do' ... 'end' or { ... }");
     // A bare name or member calls it with no arguments, as a statement does: `run main_loop`.
     auto &kind = s->target->kind;
     if (kind != "call" && !((kind == "name" || kind == "member") && !s->target->grouped))
         throw Error(loc, usage);
+    if (loc.line > lines.line)
+        bodies[lines.key] = {lines.line, tokens[pos - 1].endLine, lines.depth, false, false};
     std::vector<SP> body;
     body.push_back(std::move(s));
     return body;
 }
-// After `if condition run call`, the chain continues with `else run call` or
-// `else if condition run call`, on the same line or the next. Any other `else` belongs to an
-// enclosing `if ... do`, so a run chain never takes a block `else` by accident.
-void Parser::runElse(Stmt &s) {
-    auto saved = pos;
-    newlines();
-    if (peek().text == "else" && peek().kind == "id") {
-        auto elsePos = pos;
-        take();
-        if (runs()) {
-            s.other = runBody();
-            finish();
-            return;
-        }
-        if ((peek().text == "if" || peek().text == "unless") && peek().kind == "id") {
-            auto ifPos = pos;
-            take();
-            bool chained = false;
-            try {
-                expression();
-                chained = peek().text == "run" && peek().kind == "id";
-            } catch (const Error &) {
-            }
-            pos = ifPos;
-            if (chained) {
-                s.other.push_back(statement());
-                return;
-            }
-        }
-        pos = elsePos;
+// The bodies of `if` and `when`, after the condition: `do ...`, `{ ... }`, or `run call`, and the
+// `else` with its own. Only `do` needs an `end`.
+void Parser::ifBodies(Stmt &s, bool chain) {
+    toBody();
+    bool closed = true;
+    if (runs())
+        s.body = runBody();
+    else
+        closed = doBody(s.body, true);
+    if (closed ? elseFollows(chain) : accept("else")) {
+        elseBody(s.other, chain);
+        return;
     }
-    pos = saved;
+    if (!closed)
+        expect("end");
     finish();
 }
 SP Parser::statement() {
@@ -1899,18 +2164,18 @@ SP Parser::statementInner() {
         // the message), or `throw "Name" with "message"`: an error named by a string.
         s->kind = "throw";
         s->expr = expression();
-        if (peek().text == "with" && peek().kind == "id") {
+        if (soft("with")) {
             take();
             s->op = "with";
-            if (peek().kind == "nl" || peek().kind == "eof")
+            if (ends())
                 throw Error(peek().loc, "'with' expects a message, such as throw BadInput with \"the input is bad\"");
             s->target = expression();
-        } else if (peek().kind != "nl" && peek().kind != "eof")
+        } else if (!ends())
             throw Error(peek().loc, "expected 'with' before the message, such as throw \"Name\" with \"message\"");
         finish();
         return s;
     }
-    if (peek().text == "assert" && peek().kind == "id") {
+    if (soft("assert")) {
         // `assert condition "message"` (or `assert condition, "message"`) raises AssertionError
         // with the message when the condition is false. It becomes
         // `if not (condition) do throw AssertionError(message) end`.
@@ -1929,7 +2194,7 @@ SP Parser::statementInner() {
                     if (accept(","))
                         message = expression();
                     expect(")");
-                    if (peek().kind != "nl" && peek().kind != "eof")
+                    if (!ends())
                         throw Error(peek().loc, "not a call");
                 } catch (const Error &) {
                     pos = saved;
@@ -1939,7 +2204,7 @@ SP Parser::statementInner() {
             }
             if (!condition) {
                 condition = expression();
-                if (peek().kind != "nl" && peek().kind != "eof") {
+                if (!ends()) {
                     accept(",");
                     message = expression();
                 }
@@ -1965,10 +2230,40 @@ SP Parser::statementInner() {
     }
     if (accept("try")) {
         s->kind = "try";
-        finish();
-        s->body = block();
+        bool closed = false; // the last part was in braces, so no `end` follows
+        auto part = [&](std::vector<SP> &out, bool last) {
+            auto body = openBody();
+            out = block(false, !body.braces && !last);
+            closed = body.braces;
+            if (closed)
+                closeBody(body);
+            else
+                recordBody(body);
+        };
+        // The next clause. After a complete `try` in braces, one on a later line belongs to an
+        // enclosing `try` without braces unless it has braces itself.
+        auto clause = [&](const char *word) {
+            auto saved = pos;
+            if (closed)
+                newlines();
+            bool sameLine = pos == saved;
+            if (peek().kind == "id" && peek().text == word) {
+                if (!closed || sameLine || !catchOpen || s->catches.empty())
+                    return true;
+                size_t n = 1;
+                while (!ends(n) && !opensBraces(n))
+                    ++n;
+                while (peek(n).kind == "nl")
+                    ++n;
+                if (opensBraces(n))
+                    return true;
+            }
+            pos = saved;
+            return false;
+        };
+        part(s->body, false);
         bool catchAll = false;
-        while (peek().text == "catch") {
+        while (clause("catch")) {
             s->catchLocations.push_back(take().loc);
             if (catchAll)
                 throw Error(peek().loc, "catch-all must be the last catch clause");
@@ -1984,34 +2279,32 @@ SP Parser::statementInner() {
                 name = peek().kind == "id" ? identifier().text : "$caught";
                 if (quoted.text == "Error")
                     catchAll = true;
-                s->catchTypes.push_back(t);
-                s->catchNames.push_back(name);
-                finish();
-                s->catches.push_back(block());
-                continue;
+            } else {
+                try {
+                    t = type();
+                    name = identifier().text;
+                } catch (const Error &) {
+                    pos = saved;
+                    t = "Error";
+                    name = identifier().text;
+                }
+                if (t == "Error")
+                    catchAll = true;
             }
-            try {
-                t = type();
-                name = identifier().text;
-            } catch (const Error &) {
-                pos = saved;
-                t = "Error";
-                name = identifier().text;
-            }
-            if (t == "Error")
-                catchAll = true;
             s->catchTypes.push_back(t);
             s->catchNames.push_back(name);
-            finish();
-            s->catches.push_back(block());
+            std::vector<SP> handler;
+            part(handler, false);
+            s->catches.push_back(std::move(handler));
         }
-        if (accept("finally")) {
-            finish();
-            s->finalizer = block();
+        if (clause("finally")) {
+            take();
+            part(s->finalizer, true);
         }
         if (s->catches.empty() && s->finalizer.empty())
             throw Error(s->loc, "try requires catch or finally");
-        expect("end");
+        if (!closed)
+            expect("end");
         finish();
         return s;
     }
@@ -2019,63 +2312,36 @@ SP Parser::statementInner() {
         // `unless condition` is `if not (condition)`.
         bool negated = take().text == "unless";
         s->kind = "if";
+        newlines();
         s->expr = expression();
         if (negated) {
             auto n = node("unary", "not", s->expr->loc);
             n->args.push_back(std::move(s->expr));
             s->expr = std::move(n);
         }
-        if (runs()) {
-            s->body = runBody();
-            runElse(*s);
-            return s;
-        }
-        expect("do");
-        finish();
-        s->body = block();
-        if (accept("else")) {
-            if (peek().text == "if" || peek().text == "unless") {
-                s->other.push_back(statement());
-                return s;
-            }
-            if (runs()) {
-                s->other = runBody();
-                finish();
-                return s;
-            }
-            expect("do");
-            finish();
-            s->other = block();
-        }
-        expect("end");
-        finish();
+        ifBodies(*s, true);
         return s;
     }
     if (accept("match")) {
         s->kind = "match";
+        newlines();
         s->expr = expression();
-        finish();
+        auto body = openBody();
         matchCases(*s, false);
+        closeBody(body);
         finish();
         return s;
     }
     if (accept("while")) {
         s->kind = "while";
+        newlines();
         s->expr = expression();
-        if (runs()) {
-            s->body = runBody();
-            finish();
-            return s;
-        }
-        expect("do");
-        finish();
-        s->body = block();
-        expect("end");
-        finish();
+        s->body = loopBody();
         return s;
     }
     if (accept("for")) {
         s->kind = "for";
+        newlines();
         if (peek().text == "(")
             throw Error(
                 peek().loc,
@@ -2083,23 +2349,16 @@ SP Parser::statementInner() {
         s->name = identifier().text;
         if (accept(","))
             s->op = identifier().text; // for key, value in map / for index, item in array
+        newlines();
         expect("in");
+        newlines();
         s->expr = expression();
-        if (runs()) {
-            s->body = runBody();
-            finish();
-            return s;
-        }
-        expect("do");
-        finish();
-        s->body = block();
-        expect("end");
-        finish();
+        s->body = loopBody();
         return s;
     }
     if (accept("defer")) {
         // `defer when condition do ... end`: a deferred when, checked between statements.
-        if (peek().kind == "id" && peek().text == "when") {
+        if (soft("when")) {
             auto saved = pos;
             auto w = statement();
             if (w->kind == "when") {
@@ -2110,10 +2369,10 @@ SP Parser::statementInner() {
             pos = saved;
         }
         s->kind = "defer";
-        if (peek().kind == "nl") {
-            finish();
+        if (peek().kind == "nl" || opensBraces()) {
+            auto body = openBody();
             s->body = block();
-            expect("end");
+            closeBody(body);
             finish();
         } else {
             s->body.push_back(statement());
@@ -2127,7 +2386,7 @@ SP Parser::statementInner() {
     }
     if (accept("return")) {
         s->kind = "return";
-        if (peek().kind != "nl" && peek().kind != "eof")
+        if (!ends())
             s->expr = expression();
         finish();
         return s;
@@ -2140,56 +2399,22 @@ SP Parser::statementInner() {
     // `when condition do ... end` runs its body each time the condition becomes true, and an
     // `else do` body each time it becomes false again; the condition reads reactive or computed
     // variables, fields, and what the functions it calls read (see src/lower.cpp).
-    if (peek().kind == "id" && peek().text == "when") {
+    if (soft("when")) {
         auto saved = pos;
         auto loc = take().loc;
         EP condition;
         try {
-            if (peek().kind != "nl" && peek().text != "do")
+            newlines();
+            if (peek().text != "do")
                 condition = expression();
         } catch (const Error &) {
             condition.reset();
         }
-        if (condition && peek().text == "run" && peek().kind == "id") {
+        if (condition && toBody()) {
             s->kind = "when";
             s->loc = loc;
             s->expr = std::move(condition);
-            take();
-            s->body = runBody();
-            // `else run call`, on the same line or the next.
-            auto after = pos;
-            newlines();
-            if (peek().text == "else" && peek().kind == "id") {
-                take();
-                if (runs()) {
-                    s->other = runBody();
-                    finish();
-                    return s;
-                }
-            }
-            pos = after;
-            finish();
-            return s;
-        }
-        if (condition && peek().text == "do") {
-            take();
-            s->kind = "when";
-            s->loc = loc;
-            s->expr = std::move(condition);
-            finish();
-            s->body = block();
-            if (accept("else")) {
-                if (runs()) {
-                    s->other = runBody();
-                    finish();
-                    return s;
-                }
-                expect("do");
-                finish();
-                s->other = block();
-            }
-            expect("end");
-            finish();
+            ifBodies(*s, false);
             return s;
         }
         pos = saved;
@@ -2197,9 +2422,10 @@ SP Parser::statementInner() {
     // `reactive` and `computed` declarations: `reactive bool alive = true`,
     // `computed bool dead = not alive`.
     std::string declarationKind;
-    if (peek().kind == "id" && (peek().text == "reactive" || peek().text == "computed")) {
+    if (soft("reactive") || soft("computed")) {
         auto saved = pos;
         auto keyword = take();
+        keyword.text = lowered(keyword.text);
         if (peek().text == "const")
             throw Error(peek().loc, "'" + keyword.text + "' declarations cannot be const");
         if (peek().text == "var" || aliasDeclaration() || typedDeclaration())
@@ -2367,12 +2593,12 @@ EP Parser::spawn() {
 // `case pattern => value` and the else `else => value`: each value becomes a return in the
 // body of the function the expression runs.
 void Parser::matchCases(Stmt &s, bool arrows) {
-    auto body = [&]() {
+    auto body = [&](bool last = false) {
         std::vector<SP> out;
         if (!arrows) {
-            expect("do");
-            finish();
-            return block();
+            if (doBody(out, !last))
+                newlines(); // the next case may follow on the same line
+            return out;
         }
         expect("=>");
         auto r = std::make_unique<Stmt>();
@@ -2380,13 +2606,24 @@ void Parser::matchCases(Stmt &s, bool arrows) {
         r->loc = peek().loc;
         r->expr = expression();
         out.push_back(std::move(r));
-        if (peek().kind == "nl")
+        if (ends())
             finish(); // or the next case follows on the same line
         else if (peek().text != "case" && peek().text != "else" && peek().text != "end")
             throw Error(peek().loc, "expected the next case or 'end', got '" + peek().text + "'");
         return out;
     };
-    const char *opener = arrows ? "=>" : "do";
+    // The binding of a type pattern is followed by its guard or by what opens its body.
+    auto opens = [&] {
+        auto saved = pos;
+        if (arrows)
+            newlines();
+        else
+            toBody();
+        bool yes = arrows ? peek().text == "=>"
+                          : (peek().kind == "id" && peek().text == "do") || opensBraces();
+        pos = saved;
+        return yes;
+    };
     while (accept("case")) {
         // A type pattern is `Type name`; anything else is a list of values to compare.
         auto saved = pos;
@@ -2394,7 +2631,7 @@ void Parser::matchCases(Stmt &s, bool arrows) {
         try {
             patternType = type();
             binding = identifier().text;
-            if (peek().text != opener && peek().text != "if")
+            if (!opens() && peek().text != "if")
                 throw Error(peek().loc, "pattern");
         } catch (const Error &) {
             pos = saved;
@@ -2418,6 +2655,8 @@ void Parser::matchCases(Stmt &s, bool arrows) {
         s.catchNames.push_back(binding);
         s.patterns.push_back(std::move(values));
         s.guards.push_back(accept("if") ? expression() : nullptr);
+        if (arrows)
+            newlines();
         if (arrows && peek().text == "do")
             throw Error(peek().loc, "a match expression's cases are 'case pattern => value'; "
                                     "use a match statement for 'do' blocks");
@@ -2427,16 +2666,16 @@ void Parser::matchCases(Stmt &s, bool arrows) {
         s.op = "else";
         if (arrows && peek().text == "do")
             throw Error(peek().loc, "a match expression ends with 'else => value'");
-        s.other = body();
+        s.other = body(true);
     }
     if (s.catches.empty() && s.op.empty())
         throw Error(s.loc, "match requires at least one case");
-    expect("end");
 }
 // `match subject` ... `end` as an expression: the cases run in a function of no arguments
 // that is called on the spot, so the value of the chosen case is its return value.
 EP Parser::matchExpression() {
     auto t = expect("match");
+    auto depths = bodyDepths.size();
     bodyDepths.push_back(t.depth);
     auto f = std::make_shared<Function>();
     f->loc = t.loc;
@@ -2445,16 +2684,23 @@ EP Parser::matchExpression() {
         auto m = std::make_unique<Stmt>();
         m->kind = "match";
         m->loc = t.loc;
+        newlines();
         m->expr = expression();
-        if (peek().kind == "nl")
-            finish(); // the cases may follow on the same line
+        Body body;
+        if (peek().text == "case" || peek().text == "else") { // the cases follow on the same line
+            body.depth = t.depth;
+            body.line = tokens[pos - 1].loc.line;
+            body.key = {body.line, tokens[pos - 1].loc.column};
+        } else
+            body = openBody();
         matchCases(*m, true);
+        closeBody(body);
         f->body.push_back(std::move(m));
     } catch (...) {
-        bodyDepths.pop_back();
+        bodyDepths.resize(depths);
         throw;
     }
-    bodyDepths.pop_back();
+    bodyDepths.resize(depths);
     auto e = node("match", "", t.loc);
     e->lambda = std::move(f);
     return e;
@@ -2463,9 +2709,7 @@ EP Parser::matchExpression() {
 // the same line, and are ordinary names elsewhere (`private = 3`).
 bool Parser::modifierAhead() {
     auto &t = peek();
-    return t.kind == "id" &&
-           (t.text == "public" || t.text == "private" || t.text == "protected" ||
-            t.text == "static") &&
+    return (soft("public") || soft("private") || soft("protected") || soft("static")) &&
            peek(1).kind == "id" && peek(1).loc.line == t.loc.line;
 }
 // Decorators precede a declaration on its line: `memoize function fib(int n) returns int`,
@@ -2529,16 +2773,17 @@ EP Parser::lambda() {
         r->expr = expression();
         f->body.push_back(std::move(r));
     } else {
+        auto depths = bodyDepths.size();
         bodyDepths.push_back(t.depth);
         try {
-            finish();
+            auto body = openBody();
             f->body = block();
-            expect("end");
+            closeBody(body);
         } catch (...) {
-            bodyDepths.pop_back();
+            bodyDepths.resize(depths);
             throw;
         }
-        bodyDepths.pop_back();
+        bodyDepths.resize(depths);
     }
     auto e = node("lambda", "", t.loc);
     e->lambda = std::move(f);
@@ -2546,7 +2791,7 @@ EP Parser::lambda() {
 }
 Function Parser::function(const std::string &owner, bool signatureOnly,
                           const std::string &keyword) {
-    auto t = expect(keyword.empty() ? "function" : keyword);
+    auto t = keyword.empty() ? expect("function") : take();
     Function f;
     f.loc = t.loc;
     f.owner = owner;
@@ -2556,10 +2801,9 @@ Function Parser::function(const std::string &owner, bool signatureOnly,
         f.name = keyword == "constructor" ? "init" : "$destroy";
         f.result = "void";
         bool parens = accept("(");
-        if (keyword == "destructor" && !(parens ? peek().text == ")"
-                                               : peek().kind == "nl" || peek().kind == "eof"))
+        if (keyword == "destructor" && !(parens ? peek().text == ")" : ends() || opensBraces()))
             throw Error(peek().loc, "a destructor takes no parameters");
-        if (parens ? !accept(")") : peek().kind != "nl" && peek().kind != "eof") {
+        if (parens ? !accept(")") : !ends() && !opensBraces()) {
             do {
                 Param p;
                 p.loc = peek().loc;
@@ -2574,13 +2818,13 @@ Function Parser::function(const std::string &owner, bool signatureOnly,
         }
         if (peek().text == "returns")
             throw Error(peek().loc, keyword + "s cannot return a value");
-        finish();
+        auto body = openBody();
         f.body = block();
-        expect("end");
+        closeBody(body);
         finish();
         return f;
     }
-    if (!owner.empty() && peek().text == "operator" && peek(1).kind != "nl" &&
+    if (!owner.empty() && soft("operator") && peek(1).kind != "nl" &&
         peek(1).text != "(") {
         // Operator methods: `function operator +(Vec2 other) returns Vec2`, `operator []`
         // (index read) and `operator []=` (index write).
@@ -2610,7 +2854,7 @@ Function Parser::function(const std::string &owner, bool signatureOnly,
     // `function f int x, int y returns int`.
     bool parens = accept("(");
     if (parens ? !accept(")")
-               : peek().text != "returns" && peek().kind != "nl" && peek().kind != "eof") {
+               : peek().text != "returns" && !ends() && !opensBraces()) {
         do {
             Param p;
             p.loc = peek().loc;
@@ -2635,21 +2879,25 @@ Function Parser::function(const std::string &owner, bool signatureOnly,
     }
     if (accept("returns"))
         f.result = type();
-    finish();
     if (signatureOnly) {
+        finish();
         f.abstract = true;
         if (f.result.empty())
             f.result = "void";
         return f;
     }
+    auto body = openBody();
     f.body = block();
-    expect("end");
+    closeBody(body);
     finish();
     return f;
 }
 Parser::Parser(std::vector<Token> t) : tokens(std::move(t)), voidComponents(ambientVoidComponents) {
+    // The lexer left these spelled as written: names, not keywords.
+    names = keywordNames(tokens);
     for (size_t i = 0; i + 1 < tokens.size(); ++i)
-        if (tokens[i].text == "function" || tokens[i].text == "class" || tokens[i].text == "struct")
+        if (tokens[i].text == "function" || tokens[i].text == "class" ||
+            (tokens[i].kind == "id" && lowered(tokens[i].text) == "struct"))
             declaredCallables.insert(tokens[i + 1].text);
     for (size_t i = 0; i + 2 < tokens.size(); ++i)
         if (tokens[i].kind == "id" && tokens[i].text == "void" && tokens[i + 1].kind == "id" &&
@@ -2668,9 +2916,9 @@ Program Parser::parse() {
     while (peek().kind != "eof") {
         bool hidden = false, visible = false;
         if (modifierAhead()) {
-            if (peek().text == "protected" || peek().text == "static")
-                throw Error(peek().loc, "'" + peek().text + "' applies to class members");
-            hidden = take().text == "private";
+            if (soft("protected") || soft("static"))
+                throw Error(peek().loc, "'" + lowered(peek().text) + "' applies to class members");
+            hidden = lowered(take().text) == "private";
             visible = !hidden;
         }
         auto decorations = decorators();
@@ -2888,12 +3136,12 @@ Program Parser::parse() {
             Enum en;
             en.loc = peek().loc;
             en.name = identifier().text;
-            finish();
+            auto body = openBody();
             // Members with fields (`Circle(double radius)`) make an enum with data.
             std::vector<std::vector<Param>> payloads;
             std::vector<Location> locations;
             bool data = false;
-            while (peek().text != "end" && peek().kind != "eof") {
+            while (!bodyEnds()) {
                 auto member = identifier();
                 if (std::find(en.members.begin(), en.members.end(), member.text) != en.members.end())
                     throw Error(member.loc, "duplicate enum member '" + member.text + "'");
@@ -2925,7 +3173,7 @@ Program Parser::parse() {
             }
             if (en.members.empty())
                 throw Error(en.loc, "enum requires at least one member");
-            expect("end");
+            closeBody(body);
             finish();
             if (!data)
                 p.enums.push_back(std::move(en));
@@ -2951,8 +3199,8 @@ Program Parser::parse() {
             ElementFamily family;
             family.loc = peek().loc;
             family.name = identifier().text;
-            finish();
-            while (peek().text != "end" && peek().kind != "eof") {
+            auto body = openBody();
+            while (!bodyEnds()) {
                 auto location = peek().loc;
                 auto tag = markupName();
                 FamilyTag info;
@@ -2970,10 +3218,10 @@ Program Parser::parse() {
                     throw Error(location, "duplicate tag '" + tag + "' in element family");
                 finish();
             }
-            expect("end");
+            closeBody(body);
             finish();
             p.families.push_back(std::move(family));
-        } else if (peek().text == "unitns" && peek().kind == "id" && peek(1).kind == "id" &&
+        } else if (soft("unitns") && peek(1).kind == "id" &&
                    (peek(2).kind == "nl" || peek(2).kind == "eof" || peek(2).text == ";" ||
                     peek(2).text == "for")) {
             // unitns time: a unit namespace. Its units apply to every numeric type.
@@ -2989,7 +3237,7 @@ Program Parser::parse() {
                 if (other.name == ns.name)
                     throw Error(ns.loc, "duplicate unit namespace '" + ns.name + "'");
             p.unitNamespaces.push_back(std::move(ns));
-        } else if (peek().text == "unit" && peek().kind == "id" && peek(1).kind == "id" &&
+        } else if (soft("unit") && peek(1).kind == "id" &&
                    peek(2).text == "." && peek(3).kind == "id" && peek(4).text == "=") {
             // unit time.min = 60: the unit's size in the namespace's base unit (factor 1).
             take();
@@ -3022,7 +3270,7 @@ Program Parser::parse() {
             ns->units.push_back(unitToken.text);
             ns->factors.push_back(factor);
             ns->unitLocations.push_back(unitToken.loc);
-        } else if (peek().text == "unitconv" && peek().kind == "id" &&
+        } else if (soft("unitconv") &&
                    (peek(1).kind == "int" || peek(1).kind == "real")) {
             // unitconv 1metric_length.m / 1time.s = 1metric_speed.mps
             UnitConversion c;
@@ -3063,7 +3311,7 @@ Program Parser::parse() {
             }
             finish();
             p.unitConversions.push_back(std::move(c));
-        } else if (peek().text == "error" && peek().kind == "id" && peek(1).kind == "id" &&
+        } else if (soft("error") && peek(1).kind == "id" &&
                    (peek(2).kind == "nl" || peek(2).kind == "eof" || peek(2).text == "(")) {
             // `error Name` or `error Name(int status, ...)`: an error type. It is a class with
             // the given readonly fields and a trailing `string message = ""`, which
@@ -3102,13 +3350,13 @@ Program Parser::parse() {
         } else if (!decorations.empty() && peek().text != "class") {
             throw Error(peek().loc, "decorators apply to functions and classes");
         } else if (peek().text == "class" || peek().text == "interface" ||
-                   (peek().text == "struct" && peek().kind == "id" && peek(1).kind == "id" &&
+                   (soft("struct") && peek(1).kind == "id" &&
                     peek(1).loc.line == peek().loc.line &&
-                    (peek(2).kind == "nl" || peek(2).kind == "eof" || peek(2).text == "<" ||
+                    (peek(2).kind == "nl" || peek(2).kind == "eof" || opensBraces(2) || peek(2).text == "<" ||
                      peek(2).text == "extends" || peek(2).text == "implements"))) {
             // `struct` is a soft keyword: `struct Name` alone on a line declares a value type.
             Class c;
-            auto keyword = take().text;
+            auto keyword = lowered(take().text);
             c.isInterface = keyword == "interface";
             c.isStruct = keyword == "struct";
             c.loc = peek().loc;
@@ -3129,9 +3377,9 @@ Program Parser::parse() {
                 do {
                     c.interfaces.push_back(type());
                 } while (accept(","));
-            finish();
+            auto body = openBody();
             std::vector<SP> statics; // static fields, initialized where the class is declared
-            while (peek().text != "end" && peek().kind != "eof") {
+            while (!bodyEnds()) {
                 // Members are public unless marked `private` (visible only inside the class)
                 // or `protected` (also in subclasses). The modifiers, `static`, `readonly`,
                 // `constructor`, and `destructor` are soft keywords.
@@ -3141,6 +3389,7 @@ Program Parser::parse() {
                 while (true) {
                     if (modifierAhead()) {
                         auto m = take();
+                        m.text = lowered(m.text);
                         if (m.text == "static") {
                             if (isStatic)
                                 throw Error(m.loc, "duplicate 'static'");
@@ -3150,7 +3399,7 @@ Program Parser::parse() {
                                 throw Error(m.loc, "a member has one access modifier");
                             access = m.text;
                         }
-                    } else if (peek().text == "readonly" && peek(1).kind == "id" &&
+                    } else if (soft("readonly") && peek(1).kind == "id" &&
                                peek(1).loc.line == peek().loc.line) {
                         take();
                         readonly = true;
@@ -3159,9 +3408,8 @@ Program Parser::parse() {
                 }
                 if ((!access.empty() || readonly || isStatic) && c.isInterface)
                     throw Error(modifier.loc, "interface members cannot have modifiers");
-                bool special = (peek().text == "constructor" || peek().text == "destructor") &&
-                               peek().kind == "id" &&
-                               (peek(1).kind == "nl" || peek(1).kind == "eof" ||
+                bool special = (soft("constructor") || soft("destructor")) &&
+                               (ends(1) || opensBraces(1) ||
                                 peek(1).text == "(" || peek(1).kind == "id");
                 if (special && c.isInterface)
                     throw Error(peek().loc, "interfaces cannot declare " + peek().text + "s");
@@ -3180,7 +3428,7 @@ Program Parser::parse() {
                     if (readonly || isStatic)
                         throw Error(modifier.loc, "'" + std::string(readonly ? "readonly" : "static") +
                                                       "' does not apply to " + peek().text + "s");
-                    auto keyword = peek().text;
+                    auto keyword = lowered(peek().text);
                     auto f = function(c.name, false, keyword);
                     for (auto &m : c.methods)
                         if (m.name == f.name)
@@ -3274,7 +3522,7 @@ Program Parser::parse() {
                 }
                 decorations.clear();
             }
-            expect("end");
+            closeBody(body);
             finish();
             p.classes.push_back(std::move(c));
         } else if ((peek().text == "component" && peek().kind == "id") ||
@@ -3329,6 +3577,7 @@ Program Parser::parse() {
         if (hidden)
             p.privateNames.insert(declared);
     }
+    complete = true;
     if (!deferUnits)
         lowerUnits(p);
     lowerReactive(p);

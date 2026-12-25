@@ -3499,6 +3499,240 @@ TRAPS.update(
 )
 
 
+# Bodies in braces, `do`/`run`/`{` on later lines, and keywords in any case (2.40).
+POSITIVE.update(
+    {
+        "brace_blocks": (
+            r"""import html.*
+enum Color { Red, Green }
+enum Shape {
+    Circle(double r)
+    Dot
+}
+interface Named { function name() returns string }
+class Base123 { int n = 1 }
+class Foo extends Base123 implements Named {
+    private int[] items = [1, 2]
+    constructor(int k) { this.n = k }
+    function bar returns int {
+        return 123
+    }
+    function name() returns string { return "foo{this.n}" }
+    static function make returns Foo { return Foo(9) }
+}
+struct P { int x; int y }
+struct Q
+{
+    int x
+}
+class Match { int v = 3 }
+class Weak { int x = 6 }
+class Attr {
+    string module = "m"
+}
+const int END = 4
+function get(Match m) returns Match? { return m }
+Match mm = Match()
+function attr_module(Attr f) returns string { return f.module }
+print attr_module(Attr()), Weak().x
+print END, mm.v, "in {END} {1 If END == 4 Else 2}"
+function area(Shape s) returns double {
+    match s {
+        case Shape.Circle(r) { return r * 2 }
+        case Shape.Dot { return 0 }
+    }
+}
+print area(Shape.Circle(2)), area(Shape.Dot)
+print Foo(5).bar(), Foo.make().name(), P(1, 2).y, Q(3).x
+var t = match 3 { case 1 => "a" case 3 => "c" else => "z" }
+print t
+var u = match 3 {
+    case 1 => "a"
+    else => "z"
+}
+print u
+match 7 { case 1 { print "one" } case 7 { print "seven" } else { print "other" } }
+match 8
+{
+    case 1
+    do
+        print 1
+    else
+    {
+        print "eight"
+    }
+}
+try { throw "Bad" with "no" } catch "Bad" e { print e.message } finally { print "fin" }
+try
+{
+    print 1 // 0
+}
+catch NumericError e
+{
+    print "num"
+}
+try
+    try { throw "A" with "a" } catch "B" e { print "b" }
+catch Error e
+    print "outer", e.message
+end
+for i in [1, 2] { print i }
+for
+i, v
+in
+["a"]
+{ print i, v }
+var c = 0
+while c < 3 { c++ }
+while c < 5 { ++c; if c == 4 { continue }; if c == 5 { break } }
+print c
+var m = {1: 2, 3: 4}
+if 1 in m { print "in" }
+if 3 in {1: 2, 3: 4} { print "map" } else { print "no" }
+if x_in({1, 2}) { print "set" }
+function x_in(set<int> s) returns bool { return 2 in s }
+var f = function(int a) returns int { return a + 1 }
+print f(1)
+function apply(function(int) returns int g, int v) returns int { return g(v) }
+print apply(function(int a) returns int {
+    var z = a +
+        1
+    if z > 2 {
+        return z
+    }
+    return -z
+}, 5)
+if c == 1 { print 1 } else if c == 5 { print "five" } else { print "?" }
+if c == 1 {
+    print 1
+}
+else if c == 6 do
+    print 6
+else {
+    print "last"
+}
+if c == 5 do
+    if c == 1 { print "x" }
+    else { print "inner" }
+end
+if c == 1 do
+    if c == 5 { print "x" }
+else do
+    print "outer else"
+end
+if c == 5 do
+    if c == 1 run foo2
+    else { print "inner run" }
+end
+function foo2 { print "foo2" }
+function d { defer { print "deferred" }; print "body"; return }
+d()
+reactive int hp = 3
+when hp == 0 { print "dead" } else { print "alive" }
+hp = 0
+hp = 1
+unless c == 1 { print "unless" }
+Print2 "x"
+function Print2(string s) { print s }
+PRIVATE CLASS Hidden { PUBLIC Static Function go() RETURNS Int2 { RETURN Int2() } }
+class Int2 { }
+print Not True, Null OTHERWISE 3
+var g = 1 If c == 1 Else 2
+print g
+print <p>{c}</p>
+function page returns element {
+    var n = 2
+    return <b class="x">{n} {{ok}}</b>
+}
+print page()
+print "{apply(function(int q) returns int { return q * 2 }, 4)}"
+""",
+            'm 6\n4 3 in 4 1\n4 0\n123 foo9 2 3\nc\nz\nseven\neight\nno\nfin\nnum\nouter a\n1\n2\n0 a\n5\nin\nmap\nset\n2\n6\nfive\nlast\ninner\nouter else\ninner run\nbody\ndeferred\ndead\nalive\nunless\nx\nfalse 3\n2\n<p>5</p>\n<b class="x">2 {ok}</b>\n8\n',
+        ),
+        "split_headers_any_case": (
+            r"""function show(string s)
+    print s
+end
+function foo { print "foo" }
+function bar() { print "bar" }
+var x = 5
+var y = 5
+if x == 5 { print x }
+if x == 5 {print x}
+if(x==5){print(x)}
+if x == 5 {
+    print x
+}
+if x == 5
+do
+    print x
+end
+if x == 5
+
+do
+
+    print x
+
+end
+if
+x == 5
+do
+print x
+end
+if
+
+x == 5
+
+{print x
+}
+if
+x == 6
+run
+foo
+else
+if
+y == 5
+do
+bar
+end
+If x == 5 dO
+  print x
+ELSE
+  print y
+ENd
+if x == 6 { print x }
+else
+    print "bare"
+    print y
+end
+if x == 5 do
+    if y == 6 { print "inner" }
+else
+    print "outer"
+end
+unless x == 5 run foo else
+
+    print "unless"
+end
+""",
+            '5\n5\n5\n5\n5\n5\n5\n5\nbar\n5\nbare\n5\nunless\n',
+        ),
+    }
+)
+NEGATIVE.update(
+    {
+        "brace_unclosed": ("if true {\n    print 1\n", "unclosed delimiter"),
+        "brace_then_end": ("if true { print 1 }\nend\n", "unexpected keyword 'end'"),
+        "brace_statement_after": ("if true { print 1 } print 2\n", "expected end of statement"),
+        "brace_closed_by_end": ("function f() {\n    print 1\nend }\n", "expected '}'"),
+        "bare_else_unclosed": ("if true do\n    print 1\nelse\n    print 2\n", "expected 'end'"),
+        "else_statement_without_do": ("if true do\n    print 1\nelse print 2\nend\n", "expected 'do'"),
+        "header_without_body": ("if true\nprint 1\n", "expected 'do'"),
+        "keyword_any_case_reserved": ("print 1 + While\n", "unexpected keyword 'while'"),
+    }
+)
+
+
 class CompilerTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix="flywheel-test-")
@@ -5075,6 +5309,15 @@ print web.static("/assets", "public", {port})
         result = self.command("app/empty")
         self.assertEqual(result.returncode, 2)
         self.assertIn("is a directory without a source.fw entry point", result.stderr)
+
+    def test_format_braces(self):
+        messy = 'function f(int a,\nint b) returns int {\nif a > 1 and\nb > 2 {\nprint 1\n# note\n}\nelse {\nprint 2 }\n[1, 2].each(function(int x) {\nprint x\n})\napply(\n1,\nfunction(int x) {\nprint x\n}\n)\ntry {\na()\n} catch Error e {\nb()\n} finally {\nc()\n}\nmatch a {\ncase 1 {\nprint 1\n}\ncase 2 do\nprint 2\nelse {\nvar m = {\n1: 2\n}\n}\n}\nif\na == 1\ndo\nprint 3\nelse if\na == 2\n{\nprint 4\n}\nreturn 1\n}\nclass A\n{\nint x\nfunction g { print 1 }\n}\n'
+        tidy = 'function f(int a,\n        int b) returns int {\n    if a > 1 and\n        b > 2 {\n        print 1\n        # note\n    }\n    else {\n        print 2 }\n    [1, 2].each(function(int x) {\n        print x\n    })\n    apply(\n        1,\n        function(int x) {\n            print x\n        }\n    )\n    try {\n        a()\n    } catch Error e {\n        b()\n    } finally {\n        c()\n    }\n    match a {\n        case 1 {\n            print 1\n        }\n        case 2 do\n            print 2\n        else {\n            var m = {\n                1: 2\n            }\n        }\n    }\n    if\n    a == 1\n    do\n        print 3\n    else if\n    a == 2\n    {\n        print 4\n    }\n    return 1\n}\nclass A\n{\n    int x\n    function g { print 1 }\n}\n'
+        self.source.write_text(messy, encoding="utf-8")
+        for _ in range(2):  # formatting again changes nothing
+            result = self.command("--format", self.source)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.source.read_text(encoding="utf-8"), tidy)
 
     def test_beta8_commands(self):
         calc = 'import os\nvar total = 0\nfor a in os.args() do\n    total += int(a)\nend\nreturn {"sum": total, "count": os.args().length}\n'

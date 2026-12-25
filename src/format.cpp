@@ -1,5 +1,6 @@
 #include "flywheel/frontend.hpp"
 #include <algorithm>
+#include <set>
 #include <sstream>
 
 namespace fw {
@@ -42,6 +43,23 @@ bool opensLambda(const std::vector<const Token *> &line, int &depth) {
         }
     }
     return false;
+}
+// Whether a `{` seems to open a block rather than a map or set, judged by the token before it.
+bool blockBrace(const std::vector<Token> &tokens, size_t i) {
+    if (tokens[i].kind != "op" || tokens[i].text != "{")
+        return false;
+    while (i > 0 && tokens[i - 1].kind == "nl")
+        --i;
+    if (i == 0)
+        return false;
+    auto &before = tokens[i - 1];
+    static const std::set<std::string> operators = {"return", "in", "and", "or", "not", "otherwise",
+                                                    "if", "unless", "while", "match", "case",
+                                                    "throw", "with", "assert", "which", "is"};
+    if (before.kind == "id")
+        return !operators.count(before.text);
+    return before.kind != "op" || before.text == ")" || before.text == "]" || before.text == "}" ||
+           before.text == "?" || before.text == ">";
 }
 } // namespace
 std::string format(const std::string &source) {
@@ -88,8 +106,15 @@ std::string format(const std::string &source) {
         }
         previous = &t;
     }
-    std::vector<Block> stack;
     std::vector<std::string> out;
+    auto finished = [&] {
+        while (!out.empty() && out.back().empty())
+            out.pop_back();
+        std::string result;
+        for (auto &l : out)
+            result += l + (crlf ? "\r\n" : "\n");
+        return result;
+    };
     auto trim = [](const std::string &s, bool right) {
         auto begin = s.find_first_not_of(" \t");
         if (begin == std::string::npos)
@@ -98,6 +123,97 @@ std::string format(const std::string &source) {
         return s.substr(begin, end - begin);
     };
     auto indent = [](size_t level) { return std::string(level * 4, ' '); };
+    // The parser knows the lines of every block. A source it cannot read is indented by the words
+    // that start its lines instead, or left alone when it has blocks in braces.
+    Parser parser(tokens);
+    parser.deferUnits = true;
+    try {
+        parser.parse();
+    } catch (const Error &) {
+    }
+    if (parser.complete) {
+        std::vector<std::vector<const BodyLines *>> opening(count + 2);
+        for (auto &[at, body] : parser.bodies)
+            if (body.open >= 1 && body.close > body.open && static_cast<size_t>(body.open) <= count)
+                opening[static_cast<size_t>(body.open)].push_back(&body);
+        std::vector<const BodyLines *> open; // innermost last
+        // The line a body in braces is indented from: where its statement or function starts, when
+        // the `{` stands on a later line of a wrapped header.
+        auto front = [&](size_t n) {
+            auto t = byLine[n].front();
+            bool opens = t->kind == "op" && (t->text == "(" || t->text == "[" || t->text == "{");
+            return t->depth - (opens ? 1 : 0); // an opening delimiter carries the depth inside it
+        };
+        auto openedAt = [&](const BodyLines *b) {
+            auto n = static_cast<size_t>(b->open);
+            if (b->braces)
+                while (n > 1 && (byLine[n].empty() || continued[n] || front(n) >= b->depth))
+                    --n;
+            return n;
+        };
+        // The later lines of these headers are indented twice, apart from the body.
+        auto wideHeader = [&](size_t n) {
+            auto &line = byLine[n];
+            static const std::set<std::string> words = {"class", "interface", "struct", "while",
+                                                        "for", "constructor"};
+            for (size_t i = 0; i < line.size() && line[i]->kind == "id"; ++i) {
+                if (words.count(line[i]->text))
+                    return true;
+                if (line[i]->text == "function")
+                    return i + 1 < line.size() && line[i + 1]->kind == "id";
+            }
+            return false;
+        };
+        bool wide = false;
+        // The indentation of each line: by its blocks, and with a continuation's extra level.
+        std::vector<size_t> levels(count + 2, 0), indents(count + 2, 0);
+        int lastDepth = 0;
+        for (size_t n = 1; n <= count; ++n) {
+            const BodyLines *closed = nullptr; // the outermost body this line's first word closes
+            auto here = static_cast<int>(n);
+            while (!open.empty() && (open.back()->close < here ||
+                                     (open.back()->close == here && open.back()->closerFirst))) {
+                if (open.back()->close == here)
+                    closed = open.back();
+                open.pop_back();
+            }
+            auto &line = byLine[n];
+            auto inner = open.empty() ? nullptr : open.back();
+            size_t level = !inner ? 0 : (inner->braces ? indents : levels)[openedAt(inner)] + 1;
+            size_t extra = 0;
+            if (inside[n])
+                out.push_back(lines[n - 1]); // inside a multi-line string or markup literal
+            else if (line.empty()) {
+                auto content = trim(lines[n - 1], true);
+                extra = lastDepth > (inner ? inner->depth : 0) ? 1 : 0;
+                out.push_back(content.empty() ? std::string() : indent(level + extra) + content);
+            } else {
+                if (closed && closed->braces)
+                    level = indents[openedAt(closed)];
+                else {
+                    int base = closed ? closed->depth : inner ? inner->depth : 0;
+                    if (closed)
+                        level = levels[openedAt(closed)];
+                    extra = front(n) > base || continued[n] ? 1 : 0;
+                }
+                if (!extra)
+                    wide = closed ? !closed->braces && byLine[n].front()->text == "else" : wideHeader(n);
+                else if (wide)
+                    ++extra;
+                out.push_back(indent(level + extra) + trim(lines[n - 1], !endsInside[n]));
+                lastDepth = line.back()->depth;
+            }
+            levels[n] = level;
+            indents[n] = level + extra;
+            for (auto *body : opening[n])
+                open.push_back(body);
+        }
+        return finished();
+    }
+    for (size_t i = 0; i < tokens.size(); ++i)
+        if (blockBrace(tokens, i))
+            return source;
+    std::vector<Block> stack;
     int lastDepth = 0;
     for (size_t n = 1; n <= count; ++n) {
         auto &raw = lines[n - 1];
@@ -231,11 +347,6 @@ std::string format(const std::string &source) {
             opensLambda(line, lambdaDepth))
             stack.push_back({"block", lambdaDepth});
     }
-    while (!out.empty() && out.back().empty())
-        out.pop_back();
-    std::string result;
-    for (auto &l : out)
-        result += l + (crlf ? "\r\n" : "\n");
-    return result;
+    return finished();
 }
 } // namespace fw

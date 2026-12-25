@@ -48,7 +48,13 @@ var other = first \
 
 Semicolons separate statements at the top grouping level. UTF-8 source is validated and strings are UTF-8. Identifiers may contain non-ASCII letters; see [characters and strings](types.md#characters-and-strings). String `length` and `len` count characters (Unicode scalar values), not bytes. `'x'` is a `char` literal; `{name}` inside a string interpolates, but a `{` followed by whitespace is a literal brace, as is a `}` with whitespace on either side, so `"{ name }"` is the text `{ name }` and CSS or JavaScript such as `"p { color: {c}; }"` reads naturally (the `{c}` still interpolates). The same rule applies to markup text. Write `{{` / `}}` for a literal brace with no space beside it, as in compact JSON.
 
-A number directly followed by an identifier, with no space between them, is a quantity literal: `100m`, `15time.s` (see [units](units.md)). An exponent needs digits (`1e5`, `2E-3`), so `5eV` is a quantity. `public`, `private`, `protected`, `static`, `readonly`, `constructor`, and `destructor` (in declarations, see [classes](types.md#classes-and-constructors)), `spawn` (before a call, see [concurrency](concurrency.md#spawn)), `when`, `reactive`, `computed` ([reactive variables](reactive.md)), `run` (after a condition or `else`, [one-call bodies](#collections-and-control-flow)), `error` (at the top level, [error types](errors.md#declaring-error-types)), `with` (after `throw`), and `unitns`, `unit`, `unitconv` (at the top level) are soft keywords. They keep their meaning only in those positions and remain usable as names elsewhere.
+A number directly followed by an identifier, with no space between them, is a quantity literal: `100m`, `15time.s` (see [units](units.md)). An exponent needs digits (`1e5`, `2E-3`), so `5eV` is a quantity. `public`, `private`, `protected`, `static`, `readonly`, `constructor`, and `destructor` (in declarations, see [classes](types.md#classes-and-constructors)), `spawn` (before a call, see [concurrency](concurrency.md#spawn)), `when`, `reactive`, `computed` ([reactive variables](reactive.md)), `run` (after a condition or `else`, [one-call bodies](#collections-and-control-flow)), `error` (at the top level, [error types](errors.md#declaring-error-types)), `with` (after `throw`), and `unitns`, `unit`, `unitconv` (at the top level) are soft keywords, read in any case as well. They keep their meaning only in those positions and remain usable as names elsewhere.
+
+## Keywords in any case
+
+Keywords can be written in any case: `If x == 5 Do` ... `END` is `if x == 5 do` ... `end`. Names are case-sensitive, functions such as `print` and types such as `int` included.
+
+A program can still have names that differ from a keyword only in case, such as `class Match` or `const int END = 3`. A capitalized spelling that a file uses where only a name can stand (declared, imported, assigned, or as a type after `returns`, `extends`, or `as`) is a name everywhere in that file, and the other spellings stay keywords. After a `.` a capitalized word is always a member: `Key.End`.
 
 ## Calls and construction
 
@@ -242,6 +248,39 @@ end
 unless tries > 5 run retry()
 ```
 
+`{` ... `}` can stand in place of `do` ... `end`, on one line or several. Everything else that ends with `end` takes braces too, with the `{` after its header: `function`, `constructor`, `destructor`, `class`, `struct`, `interface`, `enum`, `elements`, `match`, `case`, `try`, `catch`, `finally`, `defer`, and block lambdas.
+
+```flywheel
+class Counter {
+    int n = 0
+    function next returns int { this.n += 1; return this.n }
+}
+if x == 5 { print x } else { print "other" }
+if(x==5){print(x)}
+```
+
+A `}` ends its statement as `end` does: another statement after it needs a new line or `;`, while `else`, `catch`, `finally`, and `case` can follow directly or on a later line. No `end` follows a body in braces, so the two forms mix (`if a { f() } else do` ... `end`). Where a block is expected `{` always opens one; in expressions it is still a map or set.
+
+`do`, `run`, and `{` can be on a line after the condition, with blank lines between, and the condition on a line after its keyword:
+
+```flywheel
+if
+x == 5
+do
+    print x
+end
+```
+
+An `else` with nothing after it on its line needs no `do`: the lines up to `end` are its body. If the first of them is an `if` or `unless`, it continues the chain, as `else if` does.
+
+```flywheel
+if x == 5 do
+    print x
+else
+    print y
+end
+```
+
 `if`, `unless`, `else`, `while`, `for`, and `when` also take a one-call body after `run` (a soft keyword, still usable as a name) in place of `do` ... `end`. The body is a single function call, with no `end`. Its parentheses are optional, as in any call statement: `run main_loop` calls `main_loop()`, `run game.tick` calls `game.tick()`, and `run greet "Ann"` calls `greet("Ann")`. Keyword statements, declarations, and assignments need the block form:
 
 ```flywheel
@@ -254,7 +293,7 @@ while running run main_loop
 when score > 10 run celebrate()
 ```
 
-An `if ... run` chain continues only with `else run` or `else if ... run`, on the same line or the next; any other `else` belongs to an enclosing `if ... do`. `if c do ... else run f()` ends the `if` without `end`.
+An `else` after `if ... run` or `if ... { }`, on the same line or a later one, continues that `if`. The exception is an `else do` or `else if ... do` on a later line inside an `if ... do` that has no `else` yet: it belongs to the enclosing `if`. `if c do ... else run f()` ends the `if` without `end`.
 
 `for` creates a fresh lexical binding and evaluates the iterable once. Arrays, tuples, strings (by character), maps (by key), sets, and classes with an iterator protocol are iterable. `for key, value in map` and `for index, item in array` bind two names.
 

@@ -29,7 +29,17 @@ struct Token {
 struct Span {
     int sline = 0, scol = 0, eline = 0, ecol = 0;
 };
-std::vector<Token> lex(const std::string &source);
+// `names` are capitalized spellings of keywords that are names in the source around this text (an
+// interpolation's file); see keywordNames.
+std::vector<Token> lex(const std::string &source, const std::set<std::string> &names = {});
+std::set<std::string> keywordNames(const std::vector<Token> &tokens);
+// The lines of a block's body: after `open`, up to `close`, which it includes when the closing word
+// is not the first on its line. For the formatter.
+struct BodyLines {
+    int open = 0, close = 0;
+    int depth = 0; // delimiters open inside the body
+    bool braces = false, closerFirst = true;
+};
 struct Function;
 struct Expr {
     std::string kind, text;
@@ -289,10 +299,32 @@ class Parser {
     EP markup();
     EP stringExpr(const Token &t);
     SP statement();
-    std::vector<SP> block();
+    // `takesElse`, `takesCatch`: the statement the block is in, not ended by `}`, can still take an
+    // `else` or a `catch`.
+    std::vector<SP> block(bool takesElse = false, bool takesCatch = false);
+    int elseOpen = 0, catchOpen = 0;
+    // A body in braces, or on the lines up to `end`.
+    struct Body {
+        bool braces = false;
+        int line = 0, depth = 0;
+        std::pair<int, int> key;
+    };
+    Body openBody();
+    void recordBody(const Body &body);
+    void closeBody(const Body &body);
+    bool bodyEnds();
+    bool toBody();
+    bool doBody(std::vector<SP> &out, bool takesElse = false);
+    std::vector<SP> loopBody();
+    void ifBodies(Stmt &s, bool chain);
+    bool elseFollows(bool chain);
+    void elseBody(std::vector<SP> &out, bool chain);
+    bool ends(size_t n = 0);        // at the end of a statement
+    bool opensBraces(size_t n = 0); // at `{`
+    bool soft(const std::string &word, size_t n = 0); // at a soft keyword, in any case
+    std::set<std::string> names; // capitalized spellings of keywords that are names here
     bool runs();               // `run` (a soft keyword) introduces a one-call body
     std::vector<SP> runBody(); // the call after `run`, with no `end`
-    void runElse(Stmt &s);     // `else run call` / `else if condition run call` after a run body
     std::vector<SP> pending; // extra statements produced by the last statement (destructuring)
     bool noTernary = false;  // case patterns: `if` starts the guard, not `x if c else y`
     // Map literal keys and the parts of a subscript slice end at ':' instead of reading `a:b`;
@@ -321,6 +353,8 @@ class Parser {
     // expression's parser belongs to): `<Name>` needs no closing tag.
     std::set<std::string> voidComponents;
     Program parse();
+    std::map<std::pair<int, int>, BodyLines> bodies; // by where each opens
+    bool complete = false; // the whole source was parsed (an error came later, from lowering)
     // The module loader lowers units itself, once the imported modules' namespaces are known.
     bool deferUnits = false;
 };
