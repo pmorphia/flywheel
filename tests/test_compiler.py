@@ -4149,6 +4149,14 @@ no
         result = run(self.root / "all.jar")
         self.assertEqual((result.returncode, result.stderr, result.stdout[:2]), (0, "", "1 "))
 
+        # Uncaught errors link to an article, or to the `docs` of the program's own error type.
+        for name, source, link in (("own", 'error Failed(int code) docs "https://example.com/failed"\nthrow Failed(3) with "boom"\n',
+                                    "https://example.com/failed"),
+                                   ("divide", "int n = 0\nprint 1 // n\n",
+                                    "https://flywheel.polymorphia.dev/#/errors/division-by-zero")):
+            self.assertEqual(build(name, source).returncode, 0)
+            self.assertTrue(run(self.root / f"{name}.jar").stderr.endswith(f"\n  learn more: {link}\n"))
+
         # The example, with its settings file; and Java code that calls a program.
         hello = self.root / "hello.jar"
         result = self.command("-j", Path(__file__).resolve().parent.parent / "examples" / "jar" / "hello.fw", "-o", hello)
@@ -4406,7 +4414,8 @@ no
                     "       |        ^^^^^^^^^^^^^^\n"
                     "  at case.fly:11:15 in <module>\n"
                     '    11 | print "value {total([1, 0])}"\n'
-                    "       |               ^^^^^^^^^^^^^\n",
+                    "       |               ^^^^^^^^^^^^^\n"
+                    "  learn more: https://flywheel.polymorphia.dev/#/errors/division-by-zero\n",
                     result.stderr,
                 )
         last = self.command("-E", self.source)
@@ -4414,7 +4423,8 @@ no
         self.assertIn(
             "Flywheel runtime error: NumericError: integer division by zero\n"
             "  at case.fly:2:14 in divide\n  at case.fly:7:16 in total\n"
-            "  at case.fly:11:15 in <module>\n",
+            "  at case.fly:11:15 in <module>\n"
+            "  learn more: https://flywheel.polymorphia.dev/#/errors/division-by-zero\n",
             last.stderr,
         )
         self.assertNotIn("return a // b", last.stderr)
@@ -4439,8 +4449,75 @@ no
         result = self.command("--check", self.source)
         self.assertEqual(result.returncode, 1)
         self.assertIn("case.fly:2:15: error:", result.stderr)
-        self.assertIn("    2 | print count + missing\n      |               ^^^^^^^\n", result.stderr)
+        self.assertIn("    2 | print count + missing\n      |               ^^^^^^^\n"
+                      "  learn more: https://flywheel.polymorphia.dev/#/errors/undeclared-name\n", result.stderr)
         self.assertIn("case.fly:2:15: error:", self.command("--error", self.source).stderr)
+
+    def test_error_docs(self):
+        """Uncaught errors link to an article, or to the `docs` of the program's own error type."""
+        pages = "https://flywheel.polymorphia.dev/#/errors/"
+        declared = 'error Failed(int code) docs "https://example.com/failed"\n'
+        stop = self.command
+        cases = [
+            (declared + 'throw Failed(3) with "boom"\n', "Failed: boom", "https://example.com/failed"),
+            (declared + "throw Failed(3)\n", "Failed", "https://example.com/failed"),
+            ('class Oops\n    string docs = "https://example.com/oops"\nend\nthrow Oops()\n', "Oops", "https://example.com/oops"),
+            ('error Plain\nthrow Plain with "no"\n', "Plain: no", pages + "uncaught-error"),
+            ('throw "Named" with "integer division by zero"\n', "Named: ", pages + "uncaught-error"),
+            ('throw ValueError("something of my own")\n', "ValueError: something", pages + "value-error"),
+            ("function f(int n) returns int\n    return f(n + 1) + 1\nend\nprint f(1)\n", "stack overflow", pages + "stack-overflow"),
+            ("import thread\nfunction f(int n) returns int\n    return 1 // n\nend\nspawn f(0)\n",
+             "in a spawned task", pages + "division-by-zero"),
+            ("error A docs 5\n", "docs expects a link in quotes", pages + "error-docs"),
+            ('error A docs "a{1}"\n', "docs expects a link in quotes", pages + "error-docs"),
+            ('error A(string docs) docs "x"\n', "already has a docs field", pages + "error-docs"),
+        ]
+        for source, message, link in cases:
+            with self.subTest(source=source):
+                self.source.write_text(source, encoding="utf-8")
+                result = stop(self.source)
+                self.assertIn(message, result.stderr)
+                self.assertIn(f"  learn more: {link}\n", result.stderr)
+        # the last error keeps its link; caught errors print none, and `docs` is a field
+        self.source.write_text(cases[0][0], encoding="utf-8")
+        stop(self.source)
+        self.assertIn("  learn more: https://example.com/failed\n", stop("--error", self.source).stderr)
+        self.source.write_text(
+            declared + "try\n    throw Failed(3)\ncatch Failed e\n    print e.code, e.docs\nend\n"
+            "string docs = \"still a name\"\nprint docs\n", encoding="utf-8")
+        result = stop(self.source)
+        self.assertEqual((result.stdout, result.stderr), ("3 https://example.com/failed\nstill a name\n", ""))
+
+    def test_error_articles(self):
+        """docs/errors: the tables are up to date, and the examples do what the articles say."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        root = Path(__file__).resolve().parent.parent
+        check = subprocess.run([sys.executable, root / "tools" / "error-docs.py", "--check"], capture_output=True, text=True)
+        self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+        if not sys.platform.startswith("linux"):
+            return  # some examples show messages of the system
+        examples = []
+        for article in sorted((root / "docs" / "errors").glob("*.md")):
+            text = article.read_text(encoding="utf-8")
+            for intro, code in re.findall(r"^(This causes it|This works|For example):\n\n```flywheel\n(.*?)^```", text, re.M | re.S):
+                examples.append((article.stem, intro == "This causes it", code))
+        self.assertGreater(len(examples), 400)
+
+        def run(example):
+            slug, fails, code = example
+            folder = Path(tempfile.mkdtemp(dir=self.root))
+            (folder / "main.fw").write_text(code, encoding="utf-8")
+            result = subprocess.run([COMPILER, "main.fw"], cwd=folder, capture_output=True, text=True,
+                                    errors="replace", stdin=subprocess.DEVNULL, timeout=60)
+            if fails and not result.stderr.endswith(f"learn more: https://flywheel.polymorphia.dev/#/errors/{slug}\n"):
+                return f"{slug} (causes it): {result.stderr or result.stdout}"
+            if not fails and result.returncode:
+                return f"{slug} (works): {result.stderr}"
+
+        with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
+            wrong = [w for w in pool.map(run, examples) if w]
+        self.assertEqual(wrong, [], "\n".join(wrong))
 
     def test_sockets_stay_out_of_child_processes(self):
         import socket

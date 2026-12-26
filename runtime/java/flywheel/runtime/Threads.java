@@ -106,7 +106,8 @@ public final class Threads {
                 if (task.error != null) {
                     String text = Core.thrownText(task.error, null);
                     Out.error("Flywheel runtime error in a spawned task: " + Text.shownType(task.errorType) + ": " +
-                              (text.isEmpty() ? "exception" : text) + "\n");
+                              (text.isEmpty() ? "exception" : text) + "\n" +
+                              Report.learnMore(Report.docs(task.errorType, task.error, text)));
                 }
                 Core.release(o);
             }

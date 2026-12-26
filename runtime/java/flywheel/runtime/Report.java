@@ -161,11 +161,70 @@ final class Report {
         return path;
     }
     private static final class Error {
-        String type, message;
+        String type, message, docs;
         boolean bare; // `throw BadInput` without a message prints only the type
         final List<Site> frames = new ArrayList<>();
         int omitted, omittedAt;
         Throwable cause;
+    }
+    private static final String DOCS_URL = "https://flywheel.polymorphia.dev/#/errors/";
+
+    /** Whether `pattern`, in which `*` stands for any text, fits all of `text`. */
+    private static boolean fits(String pattern, String text) {
+        int p = 0, at = 0, star = -1, retry = 0, n = pattern.length();
+        while (at < text.length()) {
+            if (p < n && pattern.charAt(p) == '*') {
+                star = ++p;
+                retry = at;
+            } else if (p < n && pattern.charAt(p) == text.charAt(at)) {
+                ++p;
+                ++at;
+            } else if (star >= 0) {
+                p = star;
+                at = ++retry;
+            } else
+                return false;
+        }
+        while (p < n && pattern.charAt(p) == '*')
+            ++p;
+        return p == n;
+    }
+    /** Where to read about an error: its own `docs`, or Flywheel's article (docsFor in diagnostic.hpp). */
+    static String docs(String thrownType, Object value, String message) {
+        String own = Core.thrownDocs(value);
+        if (!own.isEmpty())
+            return own;
+        String type = Text.shownType(thrownType), best = "", fallback = "", other = "";
+        boolean known = type.equals("usage") || type.equals("usage_error") || type.equals("MatchError");
+        int score = -1;
+        for (String entry : ErrorDocs.TABLE) {
+            String[] lines = entry.split("\n");
+            for (int i = 1; i < lines.length; ++i) {
+                String line = lines[i];
+                if (line.startsWith("type:")) {
+                    if (line.equals("type:" + type)) {
+                        fallback = lines[0];
+                        known = true;
+                    } else if (line.equals("type:other"))
+                        other = lines[0];
+                    continue;
+                }
+                int letters = 0;
+                for (int k = 0; k < line.length(); ++k)
+                    letters += line.charAt(k) != '*' ? 1 : 0;
+                if (letters > score && fits(line, message)) {
+                    score = letters;
+                    best = lines[0];
+                }
+            }
+        }
+        return DOCS_URL + (!known ? other : !best.isEmpty() ? best : !fallback.isEmpty() ? fallback : other);
+    }
+    static String learnMore(String docs) {
+        return learnMore(docs, color());
+    }
+    private static String learnMore(String docs, boolean on) {
+        return "  " + paint(on, DIM, "learn more:") + " " + paint(on, CYAN, docs) + "\n";
     }
     private static Error pending() {
         Core.State s = Core.state();
@@ -175,6 +234,7 @@ final class Report {
         r.type = Text.shownType(s.type);
         r.bare = has[0] && s.value instanceof Node && ((Node) s.value).kind == Obj.INSTANCE && text.isEmpty();
         r.message = text.isEmpty() ? "exception" : text;
+        r.docs = docs(s.type, s.value, text);
         if (s.value instanceof Node.Rare)
             r.cause = ((Node.Rare) s.value).cause;
         // a deep stack keeps its innermost and outermost frames
@@ -247,6 +307,7 @@ final class Report {
         }
         for (Throwable c = r.cause == null ? null : r.cause.getCause(); c != null; c = c.getCause())
             out.append("  caused by ").append(Text.bytes(c.toString())).append('\n');
+        out.append(learnMore(r.docs, on));
         Out.error(out.toString());
         record(r);
         Core.state().clear();
@@ -272,7 +333,7 @@ final class Report {
             return;
         StringBuilder out = new StringBuilder("flywheel-error 1\nsource " + escape(source) + "\ntime " +
             System.currentTimeMillis() / 1000 + "\nkind " + (r.bare ? "bare" : "runtime") + "\ntype " + escape(r.type) +
-            "\nmessage " + escape(r.message) + "\n");
+            "\nmessage " + escape(r.message) + "\ndocs " + escape(r.docs) + "\n");
         if (r.omitted > 0)
             out.append("omitted ").append(r.omittedAt).append(' ').append(r.omitted).append('\n');
         for (Site f : r.frames) {
@@ -303,7 +364,8 @@ final class Report {
     }
     /** Recursion too deep: the program ends, as natively. */
     static void overflow() {
-        Out.error("Flywheel runtime error: stack overflow (recursion too deep or unbounded)\n");
+        Out.error("Flywheel runtime error: stack overflow (recursion too deep or unbounded)\n" +
+            learnMore(DOCS_URL + "stack-overflow", false));
         Runtime.getRuntime().halt(1);
     }
 }

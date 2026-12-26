@@ -455,6 +455,16 @@ public final class Core {
         }
         return value instanceof Obj ? ((Obj) value).text : value == null ? "" : Text.bytes(value.toString());
     }
+    /** The `docs` link of a thrown instance, or "". */
+    static String thrownDocs(Object value) {
+        if (value instanceof Node && ((Node) value).kind == Obj.INSTANCE && ((Node) value).type != null) {
+            Node p = (Node) value;
+            for (int i = 0; i < p.type.fields.length && i < p.slots.size; ++i)
+                if (p.type.fields[i].equals("docs") && p.slots.ref(i) instanceof Str)
+                    return ((Str) p.slots.ref(i)).text;
+        }
+        return "";
+    }
     public static void fw_error_report() {
         if (Launch.embedded())
             return; // Launch.start throws it

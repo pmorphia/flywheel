@@ -636,6 +636,7 @@ struct PendingError {
 };
 thread_local PendingError pendingError;
 std::string thrownText(Object *value, bool *hasMessage); // below
+std::string errorDocs(const std::string &type, Object *value, const std::string &message);
 void runDestructors(Object *p) {
     p->finalized = true;
     auto savedType = std::move(pendingError.type);
@@ -653,7 +654,9 @@ void runDestructors(Object *p) {
             bool hasMessage = true;
             auto text = thrownText(pendingError.value, &hasMessage);
             std::cerr << "Flywheel: error in the destructor of " << name << ": "
-                      << (text.empty() ? pendingError.type : text) << '\n';
+                      << (text.empty() ? pendingError.type : text) << '\n'
+                      << fw::diag::learnMore(errorDocs(pendingError.type, pendingError.value, text),
+                                             fw::diag::color());
             pendingError.clear();
         }
     }
@@ -2300,6 +2303,15 @@ std::string thrownText(Object *value, bool *found = nullptr) {
     }
     return value ? value->text : "";
 }
+// The `docs` link of a thrown instance: `error Name docs "link"`, or a class with such a field.
+std::string thrownDocs(Object *value) {
+    if (value && value->kind == Object::Instance)
+        for (size_t i = 0; i < value->fieldNames().size() && i < value->slots().size(); ++i)
+            if (value->fieldNames()[i] == "docs" && value->slots()[i].object &&
+                value->slots()[i].object->kind == Object::String)
+                return value->slots()[i].object->text;
+    return "";
+}
 // An error type as written in source: module prefixes ($m0$) are dropped.
 std::string shownErrorType(const std::string &type) {
     std::string out;
@@ -2316,6 +2328,11 @@ std::string shownErrorType(const std::string &type) {
         out += type[i++];
     }
     return out;
+}
+// Where to read about an error: its own `docs`, or Flywheel's article about it.
+std::string errorDocs(const std::string &type, Object *value, const std::string &message) {
+    auto own = thrownDocs(value);
+    return own.empty() ? fw::diag::docsFor(shownErrorType(type), message) : own;
 }
 // What `flywheel` tells the program it runs about its uncaught errors, read once at startup
 // and removed from the environment so programs it starts do not inherit them:
@@ -2379,6 +2396,7 @@ void fw_error_report() {
         // `error Name` thrown without a message prints only the name
         r.bare = hasMessage && pendingError.value->kind == Object::Instance && text.empty();
         r.message = text.empty() ? "exception" : text;
+        r.docs = errorDocs(pendingError.type, pendingError.value, text);
         fw::diag::Sources sources;
         auto &settings = errorSettings();
         auto frame = [&](const FwTraceSite *site) {

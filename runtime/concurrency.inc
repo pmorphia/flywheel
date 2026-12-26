@@ -334,7 +334,9 @@ void fw_thread_wait_all() {
                 bool hasMessage = true;
                 auto text = thrownText(task.error, &hasMessage);
                 std::cerr << "Flywheel runtime error in a spawned task: " << shownErrorType(task.errorType)
-                          << ": " << (text.empty() ? "exception" : text) << '\n';
+                          << ": " << (text.empty() ? "exception" : text) << '\n'
+                          << fw::diag::learnMore(errorDocs(task.errorType, task.error, text),
+                                                 fw::diag::color());
             }
             release(object);
         }

@@ -3312,10 +3312,12 @@ Program Parser::parse() {
             finish();
             p.unitConversions.push_back(std::move(c));
         } else if (soft("error") && peek(1).kind == "id" &&
-                   (peek(2).kind == "nl" || peek(2).kind == "eof" || peek(2).text == "(")) {
+                   (peek(2).kind == "nl" || peek(2).kind == "eof" || peek(2).text == "(" ||
+                    (peek(2).kind == "id" && lowered(peek(2).text) == "docs"))) {
             // `error Name` or `error Name(int status, ...)`: an error type. It is a class with
             // the given readonly fields and a trailing `string message = ""`, which
-            // `throw Name with "message"` sets.
+            // `throw Name with "message"` sets. `docs "link"` adds `string docs = "link"`, which
+            // the report of an uncaught error shows.
             take();
             Class c;
             c.loc = peek().loc;
@@ -3345,6 +3347,22 @@ Program Parser::parse() {
             message.name = "message";
             message.value = node("string", "", c.loc);
             c.fields.push_back(std::move(message));
+            if (peek().kind == "id" && lowered(peek().text) == "docs") {
+                Param docs;
+                docs.loc = take().loc;
+                for (auto &other : c.fields)
+                    if (other.name == "docs")
+                        throw Error(docs.loc, "an error type with docs already has a docs field");
+                if (peek().kind != "string" || peek().text.empty() ||
+                    peek().text.find_first_of("{}\\\"") != std::string::npos)
+                    throw Error(peek().loc, "docs expects a link in quotes, such as docs "
+                                            "\"https://example.com/errors/bad-input\"");
+                docs.readonly = true;
+                docs.type = "string";
+                docs.name = "docs";
+                docs.value = node("string", take().text, docs.loc);
+                c.fields.push_back(std::move(docs));
+            }
             finish();
             p.classes.push_back(std::move(c));
         } else if (!decorations.empty() && peek().text != "class") {

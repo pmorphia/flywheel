@@ -9,6 +9,7 @@
 //     at main.fw:13:7 in <module>
 //       13 | print divide(1, 0)
 //          |       ^^^^^^^^^^^^
+//     learn more: https://flywheel.polymorphia.dev/#/errors/division-by-zero
 //
 // Flywheel Lite (src/diag.c) and flywheel.js (formatDiagnostic) print the same format.
 #pragma once
@@ -52,6 +53,7 @@ struct Report {
     enum Kind { Runtime, Compile, Warning } kind = Runtime;
     bool bare = false; // runtime: `throw BadInput` without a message prints only the type
     std::string type, message;
+    std::string docs; // where to read about the error; see docsFor
     std::vector<Frame> frames; // innermost first
     size_t omitted = 0, omittedAt = 0; // frames left out before frames[omittedAt]
 };
@@ -250,6 +252,77 @@ struct Sources {
     }
 };
 
+// ---------------------------------------------------------------- articles about errors
+
+namespace detail {
+// Whether `pattern` (`*` stands for any text) fits all of `text`; both end at their lengths.
+inline bool fits(const char *p, const char *pend, const std::string &text) {
+    size_t at = 0, retry = 0;
+    const char *star = nullptr;
+    while (at < text.size()) {
+        if (p < pend && *p == '*') {
+            star = ++p;
+            retry = at;
+        } else if (p < pend && *p == text[at]) {
+            ++p;
+            ++at;
+        } else if (star) {
+            p = star;
+            at = ++retry;
+        } else
+            return false;
+    }
+    while (p < pend && *p == '*')
+        ++p;
+    return p == pend;
+}
+} // namespace detail
+inline const char *const DOCS_URL = "https://flywheel.polymorphia.dev/#/errors/";
+// The article about an error (docs/errors, listed in error_docs.inc: each entry is its name, then
+// the messages it explains). `type` is "" for a compile error. Of the patterns that fit, the one
+// with the most characters besides `*` wins; the article of the error's type is the fallback.
+// Error types of the program itself have their own `docs` or get the page on uncaught errors.
+inline std::string docsFor(const std::string &type, const std::string &message) {
+    static const char *const table[] = {
+#include "error_docs.inc"
+    };
+    auto typeEntry = "type:" + (type.empty() ? std::string("compile") : type);
+    // errors that library modules written in Flywheel throw
+    bool known = type.empty() || type == "usage" || type == "usage_error" || type == "MatchError";
+    std::string best, fallback, other;
+    int score = -1;
+    for (auto entry : table) {
+        auto line = std::strchr(entry, '\n');
+        std::string slug(entry, line ? static_cast<size_t>(line - entry) : std::strlen(entry));
+        while (line) {
+            auto start = line + 1;
+            line = std::strchr(start, '\n');
+            auto end = line ? line : start + std::strlen(start);
+            if (std::strncmp(start, "type:", 5) == 0) {
+                std::string name(start, end);
+                if (name == typeEntry) {
+                    fallback = slug;
+                    known = true;
+                } else if (name == "type:other")
+                    other = slug;
+                continue;
+            }
+            int letters = 0;
+            for (auto c = start; c < end; ++c)
+                letters += *c != '*';
+            if (letters > score && detail::fits(start, end, message)) {
+                score = letters;
+                best = slug;
+            }
+        }
+    }
+    return DOCS_URL + (!known ? other : !best.empty() ? best : !fallback.empty() ? fallback : other);
+}
+inline std::string learnMore(const std::string &docs, bool on) {
+    using namespace detail;
+    return docs.empty() ? "" : "  " + paint(on, DIM, "learn more:") + " " + paint(on, CYAN, docs) + "\n";
+}
+
 // The text of a report. `sources` (when given) adds the source line under each location.
 inline std::string render(const Report &r, bool on, Sources *sources) {
     using namespace detail;
@@ -309,7 +382,7 @@ inline std::string render(const Report &r, bool on, Sources *sources) {
             i += repeats;
         }
     }
-    return out;
+    return out + learnMore(r.docs, on);
 }
 
 // ---------------------------------------------------------------- the last-error record
@@ -384,6 +457,8 @@ inline void writeRecord(const std::string &record, const std::string &source, co
             << static_cast<long long>(std::time(nullptr)) << "\nkind "
             << (r.kind == Report::Compile ? "compile" : r.bare ? "bare" : "runtime") << "\ntype "
             << escape(r.type) << "\nmessage " << escape(r.message) << "\n";
+        if (!r.docs.empty())
+            out << "docs " << escape(r.docs) << "\n";
         if (r.omitted)
             out << "omitted " << r.omittedAt << ' ' << r.omitted << "\n";
         for (auto &f : r.frames)
@@ -421,6 +496,8 @@ inline bool showRecord(const std::string &source) {
             r.type = unescape(value);
         else if (key == "message")
             r.message = unescape(value);
+        else if (key == "docs")
+            r.docs = unescape(value);
         else if (key == "omitted")
             std::sscanf(value.c_str(), "%zu %zu", &r.omittedAt, &r.omitted);
         else if (key == "frame") {

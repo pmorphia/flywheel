@@ -903,6 +903,7 @@ void reportError(const fw::Error &e, const std::string &filename) {
     fw::diag::Report r;
     r.kind = fw::diag::Report::Compile;
     r.message = e.what();
+    r.docs = fw::diag::docsFor("", r.message);
     fw::diag::Frame f;
     f.file = file;
     f.line = e.loc.line;

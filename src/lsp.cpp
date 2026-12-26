@@ -818,7 +818,7 @@ class Navigator {
                              "false", "null", "component", "returns", "extends", "implements",
                              "and", "or", "not", "otherwise", "break", "continue", "is", "as",
                              "which", "when", "run", "reactive", "computed", "with", "then",
-                             "error", "unitns", "unit", "unitconv"})
+                             "error", "docs", "unitns", "unit", "unitconv"})
             if (seen.insert(keyword).second)
                 add(out, keyword, "keyword", "keyword", "4");
         // Built-in names (Compiler::builtinName in compiler.cpp).
