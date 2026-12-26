@@ -9,7 +9,7 @@
 //     at main.fw:13:7 in <module>
 //       13 | print divide(1, 0)
 //          |       ^^^^^^^^^^^^
-//     learn more: https://flywheel.polymorphia.dev/#/errors/division-by-zero
+//   https://flywheel.polymorphia.dev/#/errors/division-by-zero
 //
 // Flywheel Lite (src/diag.c) and flywheel.js (formatDiagnostic) print the same format.
 #pragma once
@@ -318,9 +318,9 @@ inline std::string docsFor(const std::string &type, const std::string &message) 
     }
     return DOCS_URL + (!known ? other : !best.empty() ? best : !fallback.empty() ? fallback : other);
 }
-inline std::string learnMore(const std::string &docs, bool on) {
+inline std::string docsLine(const std::string &docs, bool on) {
     using namespace detail;
-    return docs.empty() ? "" : "  " + paint(on, DIM, "learn more:") + " " + paint(on, CYAN, docs) + "\n";
+    return docs.empty() ? "" : paint(on, CYAN, docs) + "\n";
 }
 
 // The text of a report. `sources` (when given) adds the source line under each location.
@@ -382,7 +382,7 @@ inline std::string render(const Report &r, bool on, Sources *sources) {
             i += repeats;
         }
     }
-    return out + learnMore(r.docs, on);
+    return out + docsLine(r.docs, on);
 }
 
 // ---------------------------------------------------------------- the last-error record

@@ -4155,7 +4155,7 @@ no
                                    ("divide", "int n = 0\nprint 1 // n\n",
                                     "https://flywheel.polymorphia.dev/#/errors/division-by-zero")):
             self.assertEqual(build(name, source).returncode, 0)
-            self.assertTrue(run(self.root / f"{name}.jar").stderr.endswith(f"\n  learn more: {link}\n"))
+            self.assertTrue(run(self.root / f"{name}.jar").stderr.endswith(f"\n{link}\n"))
 
         # The example, with its settings file; and Java code that calls a program.
         hello = self.root / "hello.jar"
@@ -4415,7 +4415,7 @@ no
                     "  at case.fly:11:15 in <module>\n"
                     '    11 | print "value {total([1, 0])}"\n'
                     "       |               ^^^^^^^^^^^^^\n"
-                    "  learn more: https://flywheel.polymorphia.dev/#/errors/division-by-zero\n",
+                    "https://flywheel.polymorphia.dev/#/errors/division-by-zero\n",
                     result.stderr,
                 )
         last = self.command("-E", self.source)
@@ -4424,7 +4424,7 @@ no
             "Flywheel runtime error: NumericError: integer division by zero\n"
             "  at case.fly:2:14 in divide\n  at case.fly:7:16 in total\n"
             "  at case.fly:11:15 in <module>\n"
-            "  learn more: https://flywheel.polymorphia.dev/#/errors/division-by-zero\n",
+            "https://flywheel.polymorphia.dev/#/errors/division-by-zero\n",
             last.stderr,
         )
         self.assertNotIn("return a // b", last.stderr)
@@ -4450,7 +4450,7 @@ no
         self.assertEqual(result.returncode, 1)
         self.assertIn("case.fly:2:15: error:", result.stderr)
         self.assertIn("    2 | print count + missing\n      |               ^^^^^^^\n"
-                      "  learn more: https://flywheel.polymorphia.dev/#/errors/undeclared-name\n", result.stderr)
+                      "https://flywheel.polymorphia.dev/#/errors/undeclared-name\n", result.stderr)
         self.assertIn("case.fly:2:15: error:", self.command("--error", self.source).stderr)
 
     def test_error_docs(self):
@@ -4477,11 +4477,11 @@ no
                 self.source.write_text(source, encoding="utf-8")
                 result = stop(self.source)
                 self.assertIn(message, result.stderr)
-                self.assertIn(f"  learn more: {link}\n", result.stderr)
+                self.assertIn(f"\n{link}\n", result.stderr)
         # the last error keeps its link; caught errors print none, and `docs` is a field
         self.source.write_text(cases[0][0], encoding="utf-8")
         stop(self.source)
-        self.assertIn("  learn more: https://example.com/failed\n", stop("--error", self.source).stderr)
+        self.assertIn("\nhttps://example.com/failed\n", stop("--error", self.source).stderr)
         self.source.write_text(
             declared + "try\n    throw Failed(3)\ncatch Failed e\n    print e.code, e.docs\nend\n"
             "string docs = \"still a name\"\nprint docs\n", encoding="utf-8")
@@ -4510,7 +4510,7 @@ no
             (folder / "main.fw").write_text(code, encoding="utf-8")
             result = subprocess.run([COMPILER, "main.fw"], cwd=folder, capture_output=True, text=True,
                                     errors="replace", stdin=subprocess.DEVNULL, timeout=60)
-            if fails and not result.stderr.endswith(f"learn more: https://flywheel.polymorphia.dev/#/errors/{slug}\n"):
+            if fails and not result.stderr.endswith(f"\nhttps://flywheel.polymorphia.dev/#/errors/{slug}\n"):
                 return f"{slug} (causes it): {result.stderr or result.stdout}"
             if not fails and result.returncode:
                 return f"{slug} (works): {result.stderr}"

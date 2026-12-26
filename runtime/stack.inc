@@ -8,7 +8,7 @@ LONG CALLBACK stackOverflowHandler(EXCEPTION_POINTERS *info) {
         return EXCEPTION_CONTINUE_SEARCH;
     static const char message[] =
         "Flywheel runtime error: stack overflow (recursion too deep or unbounded)\n"
-        "  learn more: https://flywheel.polymorphia.dev/#/errors/stack-overflow\n";
+        "https://flywheel.polymorphia.dev/#/errors/stack-overflow\n";
     DWORD written = 0;
     WriteFile(GetStdHandle(STD_ERROR_HANDLE), message, sizeof message - 1, &written, nullptr);
     TerminateProcess(GetCurrentProcess(), 1);
@@ -40,7 +40,7 @@ void stackFault(int signal, siginfo_t *info, void *context) {
     if (stackLow && address < stackHigh && address + guardReach >= stackLow) {
         static const char message[] =
             "Flywheel runtime error: stack overflow (recursion too deep or unbounded)\n"
-            "  learn more: https://flywheel.polymorphia.dev/#/errors/stack-overflow\n";
+            "https://flywheel.polymorphia.dev/#/errors/stack-overflow\n";
         std::fflush(stdout);
         [[maybe_unused]] auto ignored = write(2, message, sizeof message - 1);
         _exit(1);

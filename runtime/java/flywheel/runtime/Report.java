@@ -220,11 +220,11 @@ final class Report {
         }
         return DOCS_URL + (!known ? other : !best.isEmpty() ? best : !fallback.isEmpty() ? fallback : other);
     }
-    static String learnMore(String docs) {
-        return learnMore(docs, color());
+    static String docsLine(String docs) {
+        return docsLine(docs, color());
     }
-    private static String learnMore(String docs, boolean on) {
-        return "  " + paint(on, DIM, "learn more:") + " " + paint(on, CYAN, docs) + "\n";
+    private static String docsLine(String docs, boolean on) {
+        return paint(on, CYAN, docs) + "\n";
     }
     private static Error pending() {
         Core.State s = Core.state();
@@ -307,7 +307,7 @@ final class Report {
         }
         for (Throwable c = r.cause == null ? null : r.cause.getCause(); c != null; c = c.getCause())
             out.append("  caused by ").append(Text.bytes(c.toString())).append('\n');
-        out.append(learnMore(r.docs, on));
+        out.append(docsLine(r.docs, on));
         Out.error(out.toString());
         record(r);
         Core.state().clear();
@@ -365,7 +365,7 @@ final class Report {
     /** Recursion too deep: the program ends, as natively. */
     static void overflow() {
         Out.error("Flywheel runtime error: stack overflow (recursion too deep or unbounded)\n" +
-            learnMore(DOCS_URL + "stack-overflow", false));
+            docsLine(DOCS_URL + "stack-overflow", false));
         Runtime.getRuntime().halt(1);
     }
 }

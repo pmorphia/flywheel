@@ -655,7 +655,7 @@ void runDestructors(Object *p) {
             auto text = thrownText(pendingError.value, &hasMessage);
             std::cerr << "Flywheel: error in the destructor of " << name << ": "
                       << (text.empty() ? pendingError.type : text) << '\n'
-                      << fw::diag::learnMore(errorDocs(pendingError.type, pendingError.value, text),
+                      << fw::diag::docsLine(errorDocs(pendingError.type, pendingError.value, text),
                                              fw::diag::color());
             pendingError.clear();
         }
