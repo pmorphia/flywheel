@@ -291,7 +291,10 @@ void buildSwift(const ForeignModule &m, const std::string &directory, const std:
                                          ": the toolchain has no static libraries (" +
                                          start.string() + " is missing)");
             auto list = partial + ".autolink";
-            compileTool(requireTool({"swift-autolink-extract"}, "Swift"), {partial, "-o", list},
+            // Beside swiftc in the toolchain, though perhaps only swiftc itself is on PATH.
+            auto beside = fs::path(field("runtimeResourcePath")).parent_path().parent_path() / "bin" /
+                          "swift-autolink-extract";
+            compileTool(requireTool({"swift-autolink-extract", beside.string()}, "Swift"), {partial, "-o", list},
                         "Swift", m.source);
             flags = start.string() + "\n-L" + libraries.string() + "\n-Wl,--start-group\n" +
                     readText(list) + "\n-Wl,--end-group\n-lstdc++\n-lm\n";
