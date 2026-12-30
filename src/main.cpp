@@ -241,43 +241,63 @@ extern "C" int64_t hotPoll(int64_t) {
 // behave as they would in a built executable. Returns nullopt when the JIT is unavailable.
 std::optional<int> runInProcess(const std::string &object, std::vector<std::string> arguments,
                                 const std::vector<std::string> &libraries) {
-    // Native imports are shared libraries, loaded globally so the JIT resolves their symbols.
-    for (auto &library : libraries) {
-        std::string error;
-        if (llvm::sys::DynamicLibrary::LoadLibraryPermanently(library.c_str(), &error))
-            throw std::runtime_error("cannot load native module " + library + ": " + error);
-    }
-    auto jit = llvm::orc::LLJITBuilder().create();
-    std::optional<llvm::orc::ExecutorAddr> entry;
-    if (jit) {
-        auto buffer = llvm::MemoryBuffer::getMemBufferCopy(object, "program.o");
-        if (auto error = (*jit)->addObjectFile(std::move(buffer)))
-            llvm::consumeError(std::move(error));
-        else if (auto symbol = (*jit)->lookup("main"))
-            entry = *symbol;
-        else
-            llvm::consumeError(symbol.takeError());
-    } else
-        llvm::consumeError(jit.takeError());
-    if (!entry)
-        return std::nullopt;
-    if (hot.active)
-        hot.jit = jit->get();
     std::cout.flush();
     std::cerr.flush();
     std::fflush(nullptr);
+    // The child loads the libraries and links the program itself: a library may start threads when
+    // it is loaded (Go's runtime does), and threads do not survive a fork. What goes wrong before
+    // the program starts comes back through a pipe: "J" when the JIT is unavailable, or "L" and
+    // a message.
+    int report[2];
+    if (pipe(report) != 0)
+        return std::nullopt;
     [[maybe_unused]] pid_t parent = getpid();
     pid_t child = fork();
-    if (child < 0)
+    if (child < 0) {
+        close(report[0]);
+        close(report[1]);
         return std::nullopt;
+    }
     if (child == 0) {
+        close(report[0]);
 #ifdef __linux__
         // Stop the program (and free e.g. its listening sockets) if the driver is killed.
         prctl(PR_SET_PDEATHSIG, SIGTERM);
         if (getppid() != parent)
             _exit(1);
 #endif
+        auto fail = [&](const std::string &what) {
+            for (size_t sent = 0; sent < what.size();) {
+                auto n = write(report[1], what.data() + sent, what.size() - sent);
+                if (n < 0 && errno != EINTR)
+                    break;
+                sent += n > 0 ? static_cast<size_t>(n) : 0;
+            }
+            _exit(1);
+        };
+        // Native imports are shared libraries, loaded globally so the JIT resolves their symbols.
+        for (auto &library : libraries) {
+            std::string error;
+            if (llvm::sys::DynamicLibrary::LoadLibraryPermanently(library.c_str(), &error))
+                fail("Lcannot load native module " + library + ": " + error);
+        }
+        auto jit = llvm::orc::LLJITBuilder().create();
+        std::optional<llvm::orc::ExecutorAddr> entry;
+        if (jit) {
+            auto buffer = llvm::MemoryBuffer::getMemBufferCopy(object, "program.o");
+            if (auto error = (*jit)->addObjectFile(std::move(buffer)))
+                llvm::consumeError(std::move(error));
+            else if (auto symbol = (*jit)->lookup("main"))
+                entry = *symbol;
+            else
+                llvm::consumeError(symbol.takeError());
+        } else
+            llvm::consumeError(jit.takeError());
+        if (!entry)
+            fail("J");
+        close(report[1]);
         if (hot.active) {
+            hot.jit = jit->get();
             fw_hot_hook = hotPoll;
             hot.stamps = hotStamps();
             hot.checked = std::chrono::steady_clock::now();
@@ -289,10 +309,24 @@ std::optional<int> runInProcess(const std::string &object, std::vector<std::stri
         std::exit(
             entry->toPtr<int (*)(int, char **)>()(static_cast<int>(arguments.size()), argv.data()));
     }
+    close(report[1]);
+    std::string failed;
+    char buffer[512];
+    for (ssize_t n; (n = read(report[0], buffer, sizeof buffer)) != 0;) {
+        if (n > 0)
+            failed.append(buffer, static_cast<size_t>(n));
+        else if (errno != EINTR)
+            break;
+    }
+    close(report[0]);
     int status = 0;
     while (waitpid(child, &status, 0) < 0)
         if (errno != EINTR)
             return 1;
+    if (failed == "J")
+        return std::nullopt;
+    if (!failed.empty())
+        throw std::runtime_error(failed.substr(1));
     if (WIFEXITED(status))
         return WEXITSTATUS(status);
     // Report a crash the way a shell would, rather than exiting with a bare status.
@@ -553,6 +587,12 @@ int buildWeb(const std::string &filename, fw::Program program, fw::Options optio
     auto extension = target.extension().string();
     if (extension != ".html" && extension != ".js")
         target += ".html";
+    // The build writes OUTPUT.js, which may be a module the program imports.
+    for (auto &m : program.foreign)
+        if (m.language == "js" && fs::weakly_canonical(m.source) ==
+                                      fs::weakly_canonical(fs::path(target).replace_extension(".js")))
+            throw fw::Error(m.loc, "--web would overwrite " + m.source +
+                                       " with the program's own script; choose another name with -o");
     fs::create_directories(target.parent_path());
     webLog() << "output: " << target.string()
              << (extension == ".js" ? " (script only, no page)" : " (page)") << '\n';
@@ -731,6 +771,16 @@ int compileProgram(const std::string &command, const std::string &filename,
                    const std::string &output, const std::vector<std::string> &programArguments,
                    const char *argv0, double *runSeconds = nullptr) {
     auto program = load();
+    if (!base.web && command != "check")
+        for (auto &m : program.foreign)
+            if (m.language == "js")
+                throw fw::Error(m.loc, "import js needs --web (flywheel --web FILE): JavaScript runs in "
+                                       "programs built for the browser");
+    if (jarRequested && nativeRequested)
+        for (auto &m : program.foreign)
+            if (m.language == "go")
+                throw fw::Error(m.loc, "import go does not work with --jar: Go's runtime cannot be loaded "
+                                       "into the Java process");
     if (jarRequested && command == "check") {
         fw::checkJar(program, filename, base, nativeRequested);
         return 0;

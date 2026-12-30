@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
-project(Flywheel VERSION 2.41 LANGUAGES C CXX)
+project(Flywheel VERSION 2.42 LANGUAGES C CXX)
 # Pre-release tag of this version; empty for a final release. `flywheel --version` reports both.
-set(FLYWHEEL_PRERELEASE "beta-41")
+set(FLYWHEEL_PRERELEASE "beta-42")
 if(FLYWHEEL_PRERELEASE)
   set(FLYWHEEL_VERSION "${PROJECT_VERSION} (${FLYWHEEL_PRERELEASE})")
 else()
@@ -45,7 +45,7 @@ add_custom_command(
   COMMENT "Embedding Flywheel library modules")
 include(cmake/Java.cmake)
 add_executable(flywheel src/frontend.cpp src/modules.cpp src/compiler.cpp src/format.cpp src/lsp.cpp
-               src/package.cpp src/docs.cpp src/native.cpp src/remote.cpp src/lower.cpp src/units.cpp src/java.cpp src/jvm.cpp src/main.cpp
+               src/package.cpp src/docs.cpp src/native.cpp src/native_languages.cpp src/remote.cpp src/lower.cpp src/units.cpp src/java.cpp src/jvm.cpp src/main.cpp
                "${CMAKE_CURRENT_BINARY_DIR}/library_modules.cpp" "${CMAKE_CURRENT_BINARY_DIR}/java_runtime.cpp")
 target_include_directories(flywheel PRIVATE include)
 target_include_directories(flywheel SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})

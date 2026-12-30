@@ -5530,6 +5530,372 @@ print web.static("/assets", "public", {port})
         result = run("--check", wrong)
         self.assertIn("does not have the layout of", result.stderr)
 
+    # `import <language>` of each language whose tools may be missing: the tools it needs, its
+    # sources, a program, and what the program prints.
+    NATIVE_LANGUAGES = {
+        "swift": (['swiftc'], {
+            "shapes.swift": r"""enum ShapeError: Error { case negative(Double) }
+/* outer /* nested { */ still a comment */
+let banner = "a \("nested \(1 + 1) }") {"
+public func area(_ r: Double) throws -> Double {
+    if r < 0 { throw ShapeError.negative(r) }
+    return r * r * 3
+}
+func greet(name: String, times n: Int32 = 1) -> String { return String(repeating: "hi \(name) ", count: Int(n)) }
+func even(_ n: Int) -> Bool { n % 2 == 0 }
+func scale(_ xs: UnsafeMutablePointer<Double>, count: Int, by k: Double) { for i in 0..<count { xs[i] *= k } }
+func check(_ n: UInt8) throws { if n > 9 { throw ShapeError.negative(Double(n)) } }
+private func hidden(_ x: Int) -> Int { x }
+func generic<T>(_ x: T) -> Int { 1 }
+struct S { func method(_ x: Int) -> Int { x } }
+""",
+            "second.swift": r"""func one() -> Int { 1 }
+""",
+        }, r"""import swift shapes
+import swift second
+print shapes.area(2), shapes.greet("bo", 2), shapes.even(4), second.one()
+double[] xs = [1, 2.5]
+shapes.scale(xs, xs.length, 2)
+print xs
+try
+    shapes.area(-1)
+catch NativeError e
+    print e.message
+end
+try
+    shapes.check(10)
+catch NativeError e
+    print e.message
+end
+""", '12 hi bo hi bo  true 1\n[2, 5]\nnegative(-1.0)\nnegative(10.0)\n'),
+        "fortran": (['gfortran'], {
+            "solver.f90": r"""! flywheel: link m
+module solver
+  use iso_c_binding, only: c_int, c_double, c_char, c_bool, c_null_char, wp => c_double, c_int32_t
+  implicit none
+  integer, parameter :: ik = c_int
+  interface
+    function cabs2(x) bind(C, name="fabs") result(y)
+      import :: c_double
+      real(c_double), value :: x
+      real(c_double) :: y
+    end function
+  end interface
+contains
+  pure real(c_double) function Hypo(a, b) bind(C)
+    real(c_double), value :: a, b
+    hypo = sqrt(a*a + b*b)
+  end function
+  function total(n, x) bind(C, name="solver_total") result(t)
+    integer(ik), intent(in) :: n
+    real(wp), intent(in) :: x(n)
+    real(wp) :: t
+    t = sum(x)
+  end function
+  subroutine matmul2(n, a, b, &
+                     c) bind(C)
+    integer(ik), value :: n
+    real(wp), intent(in) :: a(n, n), b(n, n)   ! column-major
+    real(wp), intent(out) :: c(n, n)
+    c = matmul(a, b)
+  end subroutine
+  function vowels(s, n) bind(C) result(k)
+    integer(c_int), value :: n
+    character(kind=c_char), intent(in) :: s(*)
+    integer(c_int) :: k, i
+    k = 0
+    do i = 1, n
+      if (index("aeiou", s(i)) > 0) k = k + 1
+    end do
+  end function
+  logical(c_bool) function even(n) bind(C)
+    integer(c_int), value :: n
+    even = mod(n, 2) == 0
+  end function
+  subroutine bump(n) bind(C)
+    integer(c_int32_t), intent(inout) :: n
+    n = n + 1
+  end subroutine
+  function assumed(x) bind(C) result(r)
+    real(c_double), intent(in) :: x(:)
+    real(c_double) :: r
+    r = size(x)
+  end function
+  function unbound(x) result(r)
+    real(c_double), intent(in) :: x
+    real(c_double) :: r
+    r = x
+  end function
+end module
+""",
+        }, r"""import fortran solver
+print solver.Hypo(3, 4), solver.even(3), solver.vowels("flywheel area", 13)
+double[] a = [1, 2, 3, 4]
+double[] c = [0, 0, 0, 0]
+print solver.total(4, a)
+solver.matmul2(2, a, a, c)
+print c
+i32[] n = [41]
+solver.bump(n)
+print n
+""", '5 false 5\n10\n[7, 10, 15, 22]\n[42]\n'),
+        "go": (['go'], {
+            "words.go": r"""// Package words
+package main
+
+import (
+	"errors"
+	"strings"
+)
+
+type T struct{ x int }
+
+const raw = `{ " func Fake(x int) int {`
+
+func (t T) Method(x int) int { return x }
+func Add(a, b int) int       { return a + b }
+func Join(a, b string, n int32) (string, error) {
+	if n < 0 {
+		return "", errors.New("negative count")
+	}
+	return strings.Repeat(a+b, int(n)), nil
+}
+func Check(ok bool) error { if !ok { return errors.New("not ok") }; return nil }
+func Half(x float32) (half float64) { return float64(x) / 2 }
+func At(i int) int { xs := []int{1, 2}; return xs[i] }
+func Par(n int) int {
+	c := make(chan int)
+	for i := range n { go func() { c <- i }() }
+	t := 0
+	for range n { t += <-c }
+	return t
+}
+func hidden(x int) int { return x }
+func Generic[V any](x V) int { return 1 }
+func main() {}
+""",
+            "more.go": r"""package more
+
+import "fmt"
+
+func Show(x int) string { return fmt.Sprintf("<%d>", x) }
+""",
+        }, r"""import go words
+import go "more.go" as more
+print words.Add(2, 3), words.Join("a", "b", 2), words.Half(3), more.Show(7), words.Par(100)
+try
+    words.Join("a", "b", -1)
+catch NativeError e
+    print e.message
+end
+try
+    words.Check(false)
+catch NativeError e
+    print e.message
+end
+try
+    words.At(5)
+catch NativeError e
+    print e.message
+end
+words.Check(true)
+""", '5 abab 1.5 <7> 4950\nnegative count\nnot ok\nruntime error: index out of range [5] with length 2\n'),
+        "objc": (['gnustep-config'], {
+            "cocoa.m": r"""#import <Foundation/Foundation.h>
+@protocol Later;
+@interface Counter : NSObject { NSInteger count; }
+- (NSInteger)bump;
+@end
+@implementation Counter
+- (NSInteger)bump { count += 1; return count; }
+int inside(int x) { return x; }
+@end
+NSString *shout(NSString *_Nonnull text) { return [text uppercaseString]; }
+BOOL has(NSString *text, NSString *part) { return [text rangeOfString:part].location != NSNotFound; }
+NSInteger pick(NSInteger i) { NSArray *a = [NSArray arrayWithObjects:@"a", nil]; return [[a objectAtIndex:i] length]; }
+void refuse(void) { [NSException raise:@"Refused" format:@"no %d", 7]; }
+Counter *counter_new(void) { return [[Counter alloc] init]; }
+NSInteger counter_bump(Counter *c) { return [c bump]; }
+void counter_free(id c) { [c release]; }
+CGFloat half(CGFloat x) { return x / 2; }
+""",
+        }, r"""import objc cocoa
+print cocoa.shout("héllo"), cocoa.has("flywheel", "wheel"), cocoa.pick(0), cocoa.half(3)
+int c = cocoa.counter_new()
+cocoa.counter_bump(c)
+print cocoa.counter_bump(c)
+cocoa.counter_free(c)
+try
+    cocoa.refuse()
+catch NativeError e
+    print e.message
+end
+""", 'HÉLLO true 1 1.5\n2\nno 7\n'),
+    }
+
+    def native_language(self, language):
+        tools, files, program, expected = self.NATIVE_LANGUAGES[language]
+        for name, text in files.items():
+            (self.root / name).write_text(text, encoding="utf-8")
+        self.source.write_text(program, encoding="utf-8")
+        self.assertEqual(self.command("--check", self.source).returncode, 0)  # needs no tools
+        if os.name == "nt" or (sys.platform != "darwin" and not all(shutil.which(t) for t in tools)):
+            self.skipTest(f"{', '.join(tools)} not available")
+        env = {**os.environ, "XDG_CACHE_HOME": str(self.root / "cache")}
+        run = lambda *args: subprocess.run([str(a) for a in args], cwd=self.root, capture_output=True, text=True,
+                                           encoding="utf-8", timeout=180, env=env)
+        result = run(COMPILER, "--run", self.source)
+        self.assertEqual((result.returncode, result.stdout), (0, expected), result.stderr)
+        exe = self.root / "native-language"
+        result = run(COMPILER, "--build", self.source, "-o", exe)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = run(exe)
+        self.assertEqual((result.returncode, result.stdout), (0, expected), result.stderr)
+
+    def test_import_swift(self):
+        self.native_language("swift")
+
+    def test_import_fortran(self):
+        self.native_language("fortran")
+
+    def test_import_go(self):
+        self.native_language("go")
+
+    def test_import_objc(self):
+        self.native_language("objc")
+
+    def test_import_language_errors(self):
+        def check(files, program, message, *flags):
+            for name, text in files.items():
+                (self.root / name).write_text(text, encoding="utf-8")
+            self.source.write_text(program, encoding="utf-8")
+            result = self.command(*(flags or ["--check"]), self.source)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(message, result.stderr)
+
+        # What a language keeps to itself is not exposed.
+        check({"a.go": "package a\nfunc Add(a, b int) int { return a + b }\nfunc hidden() int { return 1 }\n"},
+              "import go a\nprint a.hidden()\n", "has no exported name 'hidden'")
+        check({"b.go": "package b\nfunc hidden() int { return 1 }\n"}, "import go b\n", "begin with a capital letter")
+        check({"c.f90": "function f(x) result(r)\n  real :: x, r\n  r = x\nend function\n"}, "import fortran c\n", "bind(C)")
+        check({"d.f90": "program d\nend program\n"}, "import fortran d\n", "main program")
+        check({"e.swift": "private func f() -> Int { 1 }\n"}, "import swift e\n", "no importable functions")
+        check({"f.m": "@interface A\nint inside(void) { return 1; }\n@end\n"}, "import objc f\n", "no importable functions")
+        check({"g.js": "export function f(x) { return x; }\n"}, "import js g\n", "@param {number} x")
+        check({}, "import js nowhere\n", "JavaScript source for 'nowhere' not found")
+        good = {"h.js": "/** @returns {number} */\nexport function f() { return 1; }\n"}
+        check(good, "import js h\nprint h.f()\n", "import js needs --web", "--run")
+        check({}, "import go a\n", "import go does not work with --jar", "--jar", "--native")
+        check({"i.js": 'import "./i2.js";\n/** @returns {number} */\nexport function f() { return 1; }\n',
+               "i2.js": 'import "./i.js";\n'}, "import js i\n", "in a circle")
+        check({"j.js": 'import "./gone.js";\n/** @returns {number} */\nexport function f() { return 1; }\n'},
+              "import js j\n", "'./gone.js' not found")
+        # The languages' names are still names.
+        self.source.write_text("var go = 1\nvar swift = 2\nvar js = go + swift\nprint js\n", encoding="utf-8")
+        result = self.command("--run", self.source)
+        self.assertEqual((result.returncode, result.stdout), (0, "3\n"), result.stderr)
+
+    def test_web_import_js(self):
+        if shutil.which("node") is None:
+            self.skipTest("node is not installed")
+        files = {
+            "browser.js": r"""import { len } from "./lib/vec.js";
+const re = /[/"`]{1,2}/g, tpl = `a ${ `b ${1 + 1} }` } {`;
+/** Adds. @param {number} a @param {number} b
+ * @returns {number} */
+export function add(a, b) { return a + b; }
+/** @param {string} s
+ *  @param {int} [n=2] how often
+ *  @returns {string} */
+export const rep = (s, n = 2) => s.repeat(n);
+/** @param {number} x @param {number} y @returns {number} */
+function dist(x, y) { return len(x, y); }
+/** @param {string} t @param {number} ms @returns {Promise<string>} */
+export async function later(t, ms) { await new Promise(r => setTimeout(r, ms)); return t.toUpperCase(); }
+/** @param {bigint} n @returns {Promise<bigint>} */
+export function big(n) { return new Promise(r => setTimeout(() => r(n * 2n), 1)); }
+/** @param {boolean} ok @returns {Promise<void>} */
+export async function maybe(ok) { await null; if (!ok) throw new Error("refused"); }
+/** @returns {string} */
+export function wrong() { return 5; }
+/** @returns {number} */
+export function sneaky() { return Promise.resolve(1); }
+/** @returns {int} */
+export function frac() { return 1.5; }
+/** @param {boolean} b @returns {boolean} */
+export function flip(b) { return !b; }
+export function untyped(x) { return x; }
+export { dist as distance };
+""",
+            "typed.mjs": r"""let n = 0;
+export function tick() { return ++n; }
+export const wait = async (ms) => { await new Promise(r => setTimeout(r, ms)); return ms > 0; };
+export function any(x) { return x; }
+""",
+            "typed.d.mts": r"""/** Counts. */
+export declare function tick(): number;
+export const wait: (ms: number) => Promise<boolean>;
+export function any(x: unknown): any;
+""",
+            "broken.js": r"""throw new Error("no DOM");
+/** @returns {number} */
+export function f() { return 1; }
+""",
+            "lib/vec.js": r"""import { k } from './k.js';
+export const len = (x, y) => Math.hypot(x, y) * k;
+""",
+            "lib/k.js": r"""export const k = 1;
+""",
+        }
+        (self.root / "lib").mkdir()
+        for name, text in files.items():
+            (self.root / name).write_text(text, encoding="utf-8")
+        self.source.write_text(r"""import js browser
+import js typed
+import js broken
+print browser.add(1, 2.5), browser.rep("ab", 3), browser.distance(3, 4), browser.flip(true)
+print browser.later("héllo", 20), browser.big(4611686018427387903), typed.tick(), typed.tick(), typed.wait(5)
+browser.maybe(true)
+function attempt(string name, function<void> f)
+    try
+        f()
+    catch NativeError e
+        print name, e.message
+    end
+end
+attempt("maybe", function()
+    browser.maybe(false)
+end)
+attempt("wrong", function()
+    browser.wrong()
+end)
+attempt("sneaky", function()
+    browser.sneaky()
+end)
+attempt("frac", function()
+    browser.frac()
+end)
+attempt("broken", function()
+    broken.f()
+end)
+var total = 0.0
+for i in 0..<50 do
+    total += double(browser.later("x", 1).length)
+end
+print total
+""", encoding="utf-8")
+        result = self.command("--web", self.source, "-o", self.root / "out" / "case.js")
+        if result.returncode and ("Emscripten" in result.stderr or "web runtime" in result.stderr):
+            self.skipTest("Flywheel was built without the web runtime, or Emscripten is missing")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        run = subprocess.run(["node", str(self.root / "out" / "case.js")], capture_output=True, text=True,
+                             encoding="utf-8", timeout=60)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout, '3.5 ababab 5 false\nHÉLLO 9223372036854775806 1 2 true\nmaybe refused\nwrong wrong returned number, not string\nsneaky sneaky returned a promise; declare its result as Promise<number>\nfrac frac returned 1.5, not integer\nbroken cannot load broken.js: no DOM\n50\n')
+        # The program's own script must not replace the module.
+        result = self.command("--web", self.source, "-o", self.root / "browser.html")
+        self.assertIn("would overwrite", result.stderr)
+
     def test_beta8_native_imports(self):
         (self.root / "cmath.c").write_text(
             '#include <stdio.h>\nint add(int a, int b) { return a + b; }\nstatic double half(double x) { return x / 2; }\n'

@@ -1370,7 +1370,7 @@ class Compiler {
             Location where{1, 1, mainFileName};
             bool foreign = std::any_of(p.functions.begin(), p.functions.end(), [&](auto &g) { return g.foreign == name; });
             if (foreign)
-                for (auto kind : {"c", "cpp", "rust", "zig"})
+                for (auto kind : {"c", "cxx", "objc", "rust", "zig", "swift", "fortran", "go", "js"})
                     if (auto it = p.importLocations.find(kind); it != p.importLocations.end()) {
                         where = it->second;
                         break;

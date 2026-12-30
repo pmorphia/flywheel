@@ -2964,8 +2964,8 @@ Program Parser::parse() {
             throw Error(peek().loc, "visibility applies to declarations, not imports");
         if (accept("import")) {
             // Native sources: `import cxx name` (also `import++ name`), `import c name`,
-            // `import rust name`, `import zig name`, and Java classes, `import java a.b.Name`. A
-            // module named c, cxx, rust, zig, or java is imported with a string: `import "c"`.
+            // `import rust name`, and so on (isForeignLanguage), and Java classes, `import java
+            // a.b.Name`. A module named like a language is imported with a string: `import "c"`.
             std::string kind;
             if (peek().text == "++" && peek().kind == "op" && !peek().spaced) {
                 take(); // `import++` lexes as an increment token
@@ -2975,8 +2975,7 @@ Program Parser::parse() {
                 take();
                 take();
                 kind = "cxx";
-            } else if ((peek().text == "c" || peek().text == "cxx" || peek().text == "rust" ||
-                        peek().text == "zig" || peek().text == "java") &&
+            } else if (isForeignLanguage(peek().text) &&
                        peek().kind == "id" && (peek(1).kind == "id" || peek(1).kind == "string") &&
                        peek(1).text != "as")
                 kind = take().text;
@@ -3056,6 +3055,11 @@ Program Parser::parse() {
                     if (name.size() > n && name.compare(name.size() - n, n, extension) == 0)
                         dotted = false;
                 }
+                if (!kind.empty() && kind != "java")
+                    for (auto &extension : foreignExtensions(kind))
+                        if (name.size() > extension.size() &&
+                            name.compare(name.size() - extension.size(), extension.size(), extension) == 0)
+                            dotted = false;
                 bool path = !dotted;
                 if (name.empty())
                     throw Error(nameLoc, "import needs a module name");

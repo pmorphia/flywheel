@@ -79,19 +79,6 @@ bool pathImport(const std::string &name) {
             return true;
     return false;
 }
-// Source file extensions of natively imported languages, in search order.
-std::vector<std::string> foreignExtensions(const std::string &language) {
-    if (language == "c")
-        return {".c", ".h"};
-    if (language == "cxx")
-        return {".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h"};
-    if (language == "rust")
-        return {".rs"};
-    return {".zig"};
-}
-std::string languageName(const std::string &language) {
-    return language == "cxx" ? "C++" : language == "c" ? "C" : language == "rust" ? "Rust" : "Zig";
-}
 class Loader {
     fs::path root;
     std::string rootUrl; // the entry file's URL directory when it was named by URL
@@ -540,7 +527,7 @@ class Loader {
         if (!f.staticOf.empty())
             f.staticOf = u.own.at(f.staticOf);
     }
-    // A native C, C++, Rust, or Zig source: its functions become a module of foreign functions.
+    // A native source (C, Rust, Go, ...): its functions become a module of foreign functions.
     Unit &loadForeign(const std::string &language, const std::string &file, Location loc) {
         auto canonical = fs::weakly_canonical(fs::path(file)).string();
         auto key = language + ":" + canonical;
@@ -549,6 +536,7 @@ class Loader {
         ForeignModule module;
         try {
             module = scanForeign(language, canonical);
+            module.loc = loc;
         } catch (const std::exception &e) {
             throw Error(loc, e.what());
         }

@@ -102,7 +102,7 @@ struct Function {
     std::vector<std::string> typeParams;
     // Constraints on type parameters (`T implements Comparable`), by parameter name.
     std::map<std::string, std::string> typeBounds;
-    // Functions of a natively imported C, C++, Rust, or Zig module: the C symbol of the generated
+    // Functions of a natively imported module (C, C++, Rust, Go, ...): the C symbol of the generated
     // shim that the compiler calls instead of emitting a body (see src/native.cpp).
     std::string foreign;
 };
@@ -143,8 +143,8 @@ struct ElementFamily {
     Location loc;
     std::map<std::string, FamilyTag> tags;
 };
-// A C, C++, Rust, or Zig source imported with `import c/cxx/rust/zig name`: the functions found in
-// it and the generated shim that exposes them to Flywheel through C symbols.
+// A source in another language, imported with `import c name` and the like (isForeignLanguage): the
+// functions found in it and the generated shim that exposes them to Flywheel through C symbols.
 struct ForeignFunction {
     std::string name, result;                // Flywheel types: int, double, bool, string, void,
                                              // "struct:Name", or function<...> for callbacks
@@ -171,16 +171,23 @@ struct ForeignCallback {
 };
 struct ForeignModule {
     std::string language, source, shim, key; // key: hash identifying the source and shim
+    std::string script; // JavaScript: the code that loads the module before main() starts
+    Location loc;       // the import
     std::vector<ForeignFunction> functions;
     std::vector<ForeignStruct> structs;
     std::vector<ForeignCallback> callbacks;
-    // From `// flywheel: link|pkg|cflags|ldflags ...` comments in a C or C++ source: extra
+    // From `// flywheel: link|pkg|cflags|ldflags ...` comments in the source: extra
     // compiler flags, linker flags, and pkg-config packages (resolved when the module is built).
     std::vector<std::string> compileFlags, linkFlags, packages;
     // The same for --web builds: directives with no platform or `flywheel(web):`.
     std::vector<std::string> webCompileFlags, webLinkFlags, webPackages;
 };
-// Reads the functions of a foreign source file (language: c, cxx, rust, zig) and generates its shim.
+// The words after `import` that name a language (c, cxx, objc, rust, zig, swift, fortran, go, js,
+// java), its name for messages, and the extensions of its source files in search order.
+bool isForeignLanguage(const std::string &word);
+std::string languageName(const std::string &language);
+std::vector<std::string> foreignExtensions(const std::string &language);
+// Reads the functions of a foreign source file and generates its shim.
 ForeignModule scanForeign(const std::string &language, const std::string &path);
 // Compiles foreign modules into link inputs. `shared` builds shared libraries for the in-process
 // JIT; otherwise objects or static libraries for linking. Results are cached by content.
@@ -240,7 +247,7 @@ struct Program {
     // Components declared `void component`: used like void elements, with no children.
     std::set<std::string> voidComponents;
     std::map<std::string, std::string> imports;
-    // Native imports by alias: "c", "cxx", "rust", "zig", or "java" (absent for Flywheel modules).
+    // Native imports by alias: a language word (isForeignLanguage; absent for Flywheel modules).
     std::map<std::string, std::string> importKinds;
     std::vector<ForeignModule> foreign; // merged program: every natively imported module
     // Merged program: Java classes named by `import java a.b.C`, and where the first import is.

@@ -2,7 +2,7 @@
 
 A C++20 compiler that turns Flywheel source into LLVM IR, native object files, and executables. Native markup and components become compiled element construction with escaped HTML serialization. Programs require neither Python nor a runtime interpreter.
 
-Flywheel is currently in its **beta** phase: version **2.41 (beta-41)** (`flywheel --version`).
+Flywheel is currently in its **beta** phase: version **2.42 (beta-42)** (`flywheel --version`).
 
 ## Why Flywheel
 
@@ -10,7 +10,7 @@ Flywheel is currently in its **beta** phase: version **2.41 (beta-41)** (`flywhe
 - **Markup is part of the language.** `<ul>{items.map(...)}</ul>` is a typed expression with escaped HTML serialization. The same file can be printed, exported, served over HTTP (`--serve`), or shown in a native desktop window (`--desktop`).
 - **The compiler catches more mistakes.** Units of measure (`100m + 10s` is a compile error), nullable types with narrowing, exhaustive `match`, and monomorphized generics are all checked when you compile.
 - **Memory is freed predictably.** Reference counting frees values as soon as they're unused, a cycle collector cleans up cycles, and games can choose when collection runs (`gc.step`, `gc.pause`).
-- **You can call C, C++, Rust, and Zig directly.** `import c`, `import++`, `import rust`, and `import zig` compile the source file and let you call its functions. Native panics and exceptions become catchable errors.
+- **You can call other languages directly.** `import c`, `import++`, `import objc`, `import rust`, `import zig`, `import swift`, `import fortran`, and `import go` compile the source file and let you call its functions, and `import js` does the same with JavaScript in the browser. Native panics and exceptions become catchable errors.
 - **The tooling ships with the compiler.** One `flywheel` binary includes the test runner with coverage, the formatter, the doc generator, the REPL, the language server, a race detector, and colored tracebacks. Packages come from [Pulley](../pulley/README.md).
 
 ## Build
@@ -190,7 +190,7 @@ var same = desktop.window("my-window")
 
 ## Native code
 
-`import c name`, `import cxx name` (or `import++ name`), `import rust name`, and `import zig name` compile a C, C++, Rust, or Zig source file and call its functions directly; C++ exceptions and Rust panics become catchable `NativeError`s. C and C++ pointers cross as `int` handles, and `// flywheel: pkg sdl3` or `// flywheel: link m` comments in the source name the libraries it needs. See [native imports](docs/modules.md#native-imports-c-c-rust-and-zig).
+`import c name`, `import cxx name` (or `import++ name`), and likewise `objc`, `rust`, `zig`, `swift`, `fortran`, and `go` compile a source file of that language and call its functions directly; C++ exceptions, Rust and Go panics, and Swift errors become catchable `NativeError`s. In [`--web`](docs/web.md#javascript) builds, `import js name` calls the functions of a JavaScript module and waits for its promises. C and C++ pointers cross as `int` handles, and `// flywheel: pkg sdl3` or `// flywheel: link m` comments in the source name the libraries it needs. See [native imports](docs/modules.md#native-imports).
 
 ```flywheel
 import rust fast          # fast.rs: pub fn fib(n: u64) -> u64 { ... }

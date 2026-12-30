@@ -1,12 +1,13 @@
-// Native imports: `import c name`, `import cxx name` (`import++ name`), `import rust name`, and
-// `import zig name`. The source file is scanned for functions whose parameter and result types
-// map to Flywheel (integers -> int, floating point -> double, bool, strings -> string, void).
+// Native imports: `import c name`, `import cxx name` (`import++ name`), `import objc name`,
+// `import rust name`, and `import zig name`; Swift, Fortran, Go, and JavaScript are in
+// src/native_languages.cpp. The source file is scanned for functions whose parameter and result
+// types map to Flywheel (integers -> int, floating point -> double, bool, strings -> string, void).
 // A generated shim includes the source and exposes each function as a C symbol with a uniform
 // ABI (int64_t, double, const char *, malloc'd char * results); the compiler calls the shims.
 // Other pointers cross as int handles (the address). Functions with other types (structs by
 // value, function pointers, templates, generics) are not exposed. `// flywheel:` comments in a
-// C or C++ source name the libraries and flags it needs (see scanDirectives).
-#include "flywheel/frontend.hpp"
+// source name the libraries and flags it needs (see scanDirectives).
+#include "native.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
@@ -23,7 +24,7 @@
 #include <sstream>
 
 namespace fw {
-namespace {
+namespace native {
 namespace fs = std::filesystem;
 std::string readText(const std::string &path) {
     std::ifstream in(path, std::ios::binary);
@@ -32,6 +33,48 @@ std::string readText(const std::string &path) {
     std::ostringstream text;
     text << in.rdbuf();
     return text.str();
+}
+// The end of the Swift string literal at p: "...", """...""", or #"..."#, with \(...) inside.
+size_t swiftString(const std::string &s, size_t p) {
+    size_t hashes = 0;
+    while (s[p] == '#')
+        ++hashes, ++p;
+    std::string close = s.compare(p, 3, "\"\"\"") == 0 ? "\"\"\"" : "\"";
+    p += close.size();
+    close += std::string(hashes, '#');
+    auto escape = "\\" + std::string(hashes, '#');
+    while (p < s.size()) {
+        if (s.compare(p, close.size(), close) == 0)
+            return p + close.size();
+        if (s.compare(p, escape.size(), escape) != 0) {
+            ++p;
+            continue;
+        }
+        p += escape.size();
+        if (p >= s.size() || s[p] != '(') {
+            ++p;
+            continue;
+        }
+        for (int depth = 0; p < s.size();) {
+            if (s[p] == '"') {
+                p = swiftString(s, p);
+                continue;
+            }
+            depth += s[p] == '(' ? 1 : s[p] == ')' ? -1 : 0;
+            ++p;
+            if (!depth)
+                break;
+        }
+    }
+    return s.size();
+}
+bool isWord(const std::string &token) {
+    return !token.empty() && (std::isalpha(static_cast<unsigned char>(token[0])) || token[0] == '_' ||
+                              token[0] == '$' || static_cast<unsigned char>(token[0]) >= 0x80);
+}
+void addOnce(std::vector<std::string> &list, const std::string &value) {
+    if (std::find(list.begin(), list.end(), value) == list.end())
+        list.push_back(value);
 }
 // Splits source into identifiers, numbers, string/char literals (as "" and ''), and punctuation;
 // comments and (for C and C++) preprocessor lines are dropped.
@@ -49,7 +92,7 @@ std::vector<std::string> tokenize(const std::string &s, const std::string &langu
             ++p;
             continue;
         }
-        if ((language == "c" || language == "cxx") && lineStart && c == '#') {
+        if ((language == "c" || language == "cxx" || language == "objc") && lineStart && c == '#') {
             while (p < s.size() && s[p] != '\n') {
                 if (s[p] == '\\' && p + 1 < s.size() && s[p + 1] == '\n')
                     ++p;
@@ -66,9 +109,33 @@ std::vector<std::string> tokenize(const std::string &s, const std::string &langu
                 out.push_back(""); // keeps multiline strings from merging tokens
             continue;
         }
+        if (language == "swift" && s.compare(p, 2, "/*") == 0) {
+            int depth = 0; // Swift comments nest
+            do {
+                if (s.compare(p, 2, "/*") == 0)
+                    ++depth, p += 2;
+                else if (s.compare(p, 2, "*/") == 0)
+                    --depth, p += 2;
+                else
+                    ++p;
+            } while (depth && p < s.size());
+            continue;
+        }
         if (s.compare(p, 2, "/*") == 0) {
             auto e = s.find("*/", p + 2);
             p = e == std::string::npos ? s.size() : e + 2;
+            continue;
+        }
+        if (c == '`' && language == "go") {
+            auto e = s.find('`', p + 1); // a raw string
+            p = e == std::string::npos ? s.size() : e + 1;
+            out.push_back("\"\"");
+            continue;
+        }
+        if (language == "swift" && (c == '"' || (c == '#' && s.find_first_not_of('#', p) != std::string::npos &&
+                                                 s[s.find_first_not_of('#', p)] == '"'))) {
+            p = swiftString(s, p);
+            out.push_back("\"\"");
             continue;
         }
         if (c == '"' || (c == '\'' && language != "rust")) {
@@ -172,9 +239,14 @@ size_t matching(const std::vector<std::string> &t, size_t open) {
     }
     return t.size();
 }
-// --- C and C++ -----------------------------------------------------------------------------
+// --- C, C++, and Objective-C ---------------------------------------------------------------
+// Which of the C languages a source is in. Tests as true for C++ (and Objective-C++).
+struct Dialect {
+    bool cxx = false, objc = false;
+    operator bool() const { return cxx; }
+};
 // The Flywheel type of a C or C++ type ("" when unsupported). `owned` reports a std::string.
-std::string cType(std::vector<std::string> words, bool cxx, bool parameter, std::string &kind) {
+std::string cType(std::vector<std::string> words, Dialect cxx, bool parameter, std::string &kind) {
     std::vector<std::string> kept;
     for (auto &w : words)
         if (w != "const" && w != "volatile" && w != "register" && w != "restrict" &&
@@ -236,6 +308,28 @@ std::string cType(std::vector<std::string> words, bool cxx, bool parameter, std:
     if (text == "void") {
         kind = "void";
         return parameter ? "" : "void";
+    }
+    if (cxx.objc) {
+        if (text == "NSInteger" || text == "NSUInteger") {
+            kind = "int";
+            return "int";
+        }
+        if (text == "CGFloat" || text == "NSTimeInterval") {
+            kind = "real";
+            return "double";
+        }
+        if (text == "BOOL") {
+            kind = "bool";
+            return "bool";
+        }
+        if (text == "NSString*") {
+            kind = "nsstring";
+            return "string";
+        }
+        if (text == "id" || text == "Class" || text == "SEL") {
+            kind = "pointer"; // a handle, like a pointer to an object
+            return "int";
+        }
     }
     if (text == "char*") {
         bool constant = std::find(words.begin(), words.end(), "const") != words.end();
@@ -372,7 +466,7 @@ bool structFields(const std::vector<std::string> &t, size_t from, size_t to, con
 }
 // A function pointer type `R (*)(params)`: the closure types it can take, or false.
 bool makeCallback(const std::vector<std::string> &resultWords, const std::vector<std::string> &t,
-                  size_t from, size_t to, bool cxx, ForeignCallback &out) {
+                  size_t from, size_t to, Dialect cxx, ForeignCallback &out) {
     std::string kind;
     auto result = cType(resultWords, cxx, false, kind);
     if (kind == "void")
@@ -435,7 +529,7 @@ struct CTypes {
     std::map<std::string, std::string> tags;            // struct Tag -> its typedef name
     std::map<std::string, ForeignCallback> callbacks;   // typedef name -> callback
 };
-CTypes scanTypes(const std::vector<std::string> &t, bool cxx, ForeignModule &m) {
+CTypes scanTypes(const std::vector<std::string> &t, Dialect cxx, ForeignModule &m) {
     CTypes types;
     auto addStruct = [&](const std::string &name, size_t open, size_t close) {
         ForeignStruct s;
@@ -512,7 +606,7 @@ CTypes scanTypes(const std::vector<std::string> &t, bool cxx, ForeignModule &m) 
 // The Flywheel type of a parameter that is a struct, a function pointer, or a pointer to
 // elements, beyond what cType knows. Sets `kind` ("struct", "callback", or as cType),
 // `spelled` (the C type without the parameter's name), `pointee`, and `callback`.
-std::string paramType(std::vector<std::string> words, bool cxx, ForeignModule &m,
+std::string paramType(std::vector<std::string> words, Dialect cxx, ForeignModule &m,
                       const CTypes &types, std::string &kind, std::string &spelled,
                       std::string &pointee, std::string &callback) {
     // An inline function pointer: R (*name)(params)
@@ -577,8 +671,35 @@ std::string paramType(std::vector<std::string> words, bool cxx, ForeignModule &m
     }
     return "";
 }
-void scanC(const std::string &source, bool cxx, ForeignModule &m) {
+// The tokens of an Objective-C source outside its classes, categories, and protocols, and without
+// the annotations that do not change how a value crosses.
+std::vector<std::string> withoutObjects(const std::vector<std::string> &t) {
+    static const std::set<std::string> annotations = {
+        "_Nonnull",  "_Nullable", "_Null_unspecified", "__nonnull", "__nullable", "nonnull",
+        "nullable",  "__strong",  "__autoreleasing",   "__kindof",  "__unused",
+        "NS_ASSUME_NONNULL_BEGIN", "NS_ASSUME_NONNULL_END"};
+    std::vector<std::string> out;
+    for (size_t i = 0; i < t.size(); ++i) {
+        if (t[i] == "@" && i + 1 < t.size() &&
+            (t[i + 1] == "interface" || t[i + 1] == "implementation" || t[i + 1] == "protocol")) {
+            size_t k = i + 2;
+            while (k < t.size() && (isWord(t[k]) || t[k] == ","))
+                ++k;
+            if (t[i + 1] != "protocol" || k >= t.size() || t[k] != ";") // not `@protocol A, B;`
+                while (k + 1 < t.size() && !(t[k] == "@" && t[k + 1] == "end"))
+                    ++k;
+            i = t[std::min(k, t.size() - 1)] == ";" ? k : k + 1;
+            continue;
+        }
+        if (!annotations.count(t[i]))
+            out.push_back(t[i]);
+    }
+    return out;
+}
+void scanC(const std::string &source, Dialect cxx, ForeignModule &m) {
     auto t = tokenize(source, cxx ? "cxx" : "c");
+    if (cxx.objc)
+        t = withoutObjects(t);
     auto types = scanTypes(t, cxx, m);
     size_t start = 0; // first token of the current top-level declaration
     std::function<void(size_t, size_t)> scope = [&](size_t from, size_t to) {
@@ -689,7 +810,14 @@ void scanC(const std::string &source, bool cxx, ForeignModule &m) {
     };
     scope(0, t.size());
 }
-std::string cShim(const ForeignModule &m, const std::string &path, bool cxx) {
+// Each call has an autorelease pool, when the source uses Foundation (FOUNDATION_EXPORT is a macro
+// of its headers). GCC has no @autoreleasepool; ARC allows nothing else.
+const char *objcPrelude =
+    "#if !defined(FOUNDATION_EXPORT)\n#define FW_POOL_BEGIN {\n#define FW_POOL_END }\n"
+    "#elif defined(__clang__)\n#define FW_POOL_BEGIN @autoreleasepool {\n#define FW_POOL_END }\n"
+    "#else\n#define FW_POOL_BEGIN { NSAutoreleasePool *fw_pool = [[NSAutoreleasePool alloc] init];\n"
+    "#define FW_POOL_END [fw_pool drain]; }\n#endif\n";
+std::string cShim(const ForeignModule &m, const std::string &path, Dialect cxx) {
     std::string s = cxx ? "#include <cstdint>\n#include <cstdlib>\n#include <cstring>\n#include "
                           "<exception>\n#include <string>\n#include <string_view>\n"
                         : "#include <stdint.h>\n#include <stdlib.h>\n#include <string.h>\n"
@@ -699,6 +827,8 @@ std::string cShim(const ForeignModule &m, const std::string &path, bool cxx) {
     for (char c : generic)
         escaped += c == '"' || c == '\\' ? std::string("\\") + c : std::string(1, c);
     s += "#include \"" + escaped + "\"\n";
+    if (cxx.objc)
+        s += objcPrelude;
     std::string linkage = cxx ? "extern \"C\" " : "";
     s += linkage + "void fw_foreign_fail(const char *message);\n";
     s += "static char *fw_shim_copy(const char *text, size_t length) {\n"
@@ -815,6 +945,8 @@ std::string cShim(const ForeignModule &m, const std::string &path, bool cxx) {
                 arg = a;
             else if (kind == "mutable-cstr")
                 arg = "(char *)" + a;
+            else if (kind == "nsstring")
+                arg = "[NSString stringWithUTF8String:" + a + "]";
             else if (kind == "view")
                 arg = "std::string_view(" + a + ")";
             else
@@ -832,6 +964,8 @@ std::string cShim(const ForeignModule &m, const std::string &path, bool cxx) {
             body = invocation + ";";
         else if (f.result == "bool")
             body = "return (" + invocation + ") ? 1 : 0;";
+        else if (f.nativeResult == "nsstring")
+            body = "return fw_shim_out([" + invocation + " UTF8String]);";
         else if (f.result == "string")
             body = "return fw_shim_out(" + invocation + ");";
         else if (f.nativeResult == "pointer")
@@ -840,7 +974,22 @@ std::string cShim(const ForeignModule &m, const std::string &path, bool cxx) {
             body = std::string("return (") + abi(f.result) + ")(" + invocation + ");";
         s += linkage + (structResult ? "void" : abi(f.result)) + " " + f.symbol + "(" +
              (params.empty() && !cxx ? "void" : params) + ") {\n";
-        if (cxx) {
+        if (cxx.objc) {
+            // The value is kept until the pool is gone: `return X;` becomes `result = X;`.
+            bool value = f.result != "void" && !structResult;
+            if (value)
+                s += std::string("    ") + abi(f.result) + " result = 0;\n";
+            auto statement = value ? "result = " + body.substr(7) : body;
+            if (cxx)
+                statement = "try {\n            " + statement + "\n        } catch (const std::exception &e) {\n"
+                            "            fw_foreign_fail(e.what());\n        }";
+            s += "    FW_POOL_BEGIN\n    @try {\n        " + statement +
+                 "\n    }\n#ifdef FOUNDATION_EXPORT\n    @catch (NSException *e) {\n"
+                 "        NSString *reason = [e reason];\n"
+                 "        fw_foreign_fail([(reason ? reason : [e name]) UTF8String]);\n    }\n#endif\n"
+                 "    @catch (...) {\n        fw_foreign_fail(\"Objective-C exception\");\n    }\n"
+                 "    FW_POOL_END\n" + (value ? "    return result;\n" : "");
+        } else if (cxx) {
             s += "    try {\n        " + body +
                  "\n    } catch (const std::exception &e) {\n"
                  "        fw_foreign_fail(e.what());\n    } catch (...) {\n"
@@ -1157,7 +1306,7 @@ std::string zigShim(const ForeignModule &m) {
     return s;
 }
 // --- Build directives ------------------------------------------------------------------------
-// Comments in a C or C++ source name what it needs to compile and link:
+// Comments in a source name what it needs to compile and link (`! flywheel:` in Fortran):
 //     // flywheel: link SDL3 m          libraries (-lSDL3 -lm, SDL3.lib)
 //     // flywheel: pkg sdl3 >= 3.2      a pkg-config package (its --cflags and --libs)
 //     // flywheel: cflags -DFAST -Ivendor
@@ -1174,15 +1323,15 @@ bool directivePlatform(const std::string &platform) {
     return platform == "linux" || platform == "unix";
 #endif
 }
-void scanDirectives(const std::string &text, ForeignModule &m) {
+void scanDirectives(const std::string &text, ForeignModule &m, const std::string &comment = "//") {
     std::istringstream lines(text);
     std::string line;
     while (std::getline(lines, line)) {
-        auto at = line.find("//");
+        auto at = line.find(comment);
         if (at == std::string::npos)
             continue;
-        size_t p = at + 2;
-        while (p < line.size() && (line[p] == ' ' || line[p] == '\t' || line[p] == '/'))
+        size_t p = at + comment.size();
+        while (p < line.size() && (line[p] == ' ' || line[p] == '\t' || line[p] == comment[0]))
             ++p;
         if (line.compare(p, 8, "flywheel") != 0)
             continue;
@@ -1346,7 +1495,82 @@ bool reservedName(const std::string &name) {
         "case",   "super", "is",       "elements", "defer"};
     return reserved.count(name) > 0;
 }
-} // namespace
+// The C dialect of a module: a .mm file is Objective-C++.
+Dialect dialect(const ForeignModule &m) {
+    bool objc = m.language == "objc";
+    return {m.language == "cxx" || (objc && fs::path(m.source).extension() == ".mm"), objc};
+}
+#ifndef _WIN32
+// Objective-C on macOS uses the system's compiler and Foundation. Elsewhere it uses GNUstep where
+// that is installed, and the bare runtime (libobjc) where it is not.
+std::string objcCompiler(std::vector<std::string> &compile, std::vector<std::string> &link) {
+#ifdef __APPLE__
+    compile.push_back("-fobjc-exceptions");
+    link.insert(link.end(), {"-framework", "Foundation", "-lobjc"});
+    return FW_CXX;
+#else
+    auto config = llvm::sys::findProgramByName("gnustep-config");
+    if (!config) {
+        compile.insert(compile.end(), {"-fobjc-exceptions", "-fexceptions"});
+        link.push_back("-lobjc");
+        return requireTool({"clang", "gcc"}, "Objective-C");
+    }
+    auto ask = [&](const char *option) {
+        std::string output;
+        if (runTool(*config, {option}, output) != 0)
+            throw std::runtime_error("cannot run gnustep-config " + std::string(option) + ":\n" + output);
+        std::vector<std::string> words;
+        std::istringstream in(output);
+        for (std::string word; in >> word;)
+            words.push_back(word);
+        return words;
+    };
+    // Not wanted here: dependency files, warnings about the source, debugging information, and
+    // link-time optimization, which the program's own link may not read.
+    for (auto &flag : ask("--objc-flags"))
+        if (flag.rfind("-M", 0) != 0 && flag.rfind("-W", 0) != 0 && flag.rfind("-flto", 0) != 0 &&
+            flag != "-g" && flag != "-I.")
+            compile.push_back(flag);
+    // Classes are found by name at run time, so nothing may need the library as the linker sees it.
+    link.push_back("-Wl,--no-as-needed");
+    for (auto &flag : ask("--base-libs"))
+        if (flag.rfind("-flto", 0) != 0 && flag != "-Wl,--as-needed")
+            link.push_back(flag);
+    // The compiler GNUstep was built with matches its Objective-C runtime.
+    auto compiler = ask("--variable=CC");
+    return requireTool({compiler.empty() ? std::string("clang") : compiler[0], "clang", "gcc"},
+                       "Objective-C");
+#endif
+}
+#endif
+} // namespace native
+using namespace native;
+std::string languageName(const std::string &language) {
+    static const std::map<std::string, std::string> names = {
+        {"c", "C"},       {"cxx", "C++"},     {"objc", "Objective-C"}, {"rust", "Rust"},
+        {"zig", "Zig"},   {"swift", "Swift"}, {"fortran", "Fortran"},  {"go", "Go"},
+        {"js", "JavaScript"}, {"java", "Java"}};
+    auto found = names.find(language);
+    return found == names.end() ? language : found->second;
+}
+bool isForeignLanguage(const std::string &word) {
+    static const std::set<std::string> words = {"c",  "cxx",     "objc", "rust", "zig",
+                                                "swift", "fortran", "go",   "js",   "java"};
+    return words.count(word) > 0;
+}
+std::vector<std::string> foreignExtensions(const std::string &language) {
+    static const std::map<std::string, std::vector<std::string>> extensions = {
+        {"c", {".c", ".h"}},
+        {"cxx", {".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h"}},
+        {"objc", {".m", ".mm"}},
+        {"rust", {".rs"}},
+        {"zig", {".zig"}},
+        {"swift", {".swift"}},
+        {"fortran", {".f90", ".f95", ".f03", ".f08", ".f18", ".F90"}},
+        {"go", {".go"}},
+        {"js", {".js", ".mjs"}}};
+    return extensions.at(language);
+}
 std::string emscriptenTool(const std::string &name) {
     std::vector<std::string> places;
 #ifdef FW_EMCC
@@ -1374,14 +1598,23 @@ ForeignModule scanForeign(const std::string &language, const std::string &path) 
     m.source = path;
     auto text = readText(path);
     m.key = contentHash(path).substr(0, 10);
-    if (language == "c" || language == "cxx") {
-        scanC(text, language == "cxx", m);
-        scanDirectives(text, m);
-    }
+    bool cFamily = language == "c" || language == "cxx" || language == "objc";
+    if (cFamily)
+        scanC(text, dialect(m), m);
     else if (language == "rust")
         scanRust(text, m);
-    else
+    else if (language == "zig")
         scanZig(text, m);
+    else if (language == "swift")
+        scanSwift(text, m);
+    else if (language == "fortran")
+        scanFortran(text, m);
+    else if (language == "go")
+        scanGo(text, m);
+    else
+        scanJavaScript(text, path, m);
+    if (cFamily || language == "swift" || language == "fortran")
+        scanDirectives(text, m, language == "fortran" ? "!" : "//");
     std::set<std::string> seen;
     std::vector<ForeignFunction> kept;
     for (auto &f : m.functions)
@@ -1390,33 +1623,51 @@ ForeignModule scanForeign(const std::string &language, const std::string &path) 
             kept.push_back(std::move(f));
         }
     m.functions = std::move(kept);
-    if (m.functions.empty())
+    if (m.functions.empty()) {
+        if (language == "js")
+            throw std::runtime_error(
+                "no importable functions in " + path +
+                " (exported functions need types: JSDoc comments such as `@param {number} x` and "
+                "`@returns {string}`, or a .d.ts file beside the source)");
         throw std::runtime_error(
             "no importable functions in " + path +
             " (functions need int, floating-point, bool, string, pointer, or void parameters and "
             "results" +
-            (language == "rust"  ? ", and `pub`"
-             : language == "zig" ? ", and `pub`"
-                                 : "") +
+            (language == "rust" || language == "zig" ? ", and `pub`"
+             : language == "go"                      ? ", and names that begin with a capital letter"
+             : language == "fortran"                 ? ", and `bind(C)`"
+                                                     : "") +
             ")");
-    if (language == "c" || language == "cxx")
-        m.shim = cShim(m, path, language == "cxx");
+    }
+    if (cFamily)
+        m.shim = cShim(m, path, dialect(m));
     else if (language == "rust")
         m.shim = rustShim(m, path);
-    else
+    else if (language == "zig")
         m.shim = zigShim(m);
-    m.key = contentHash("2|" + text + m.shim).substr(0, 16); // "2": shared libraries use -Bsymbolic
+    else if (language == "swift")
+        m.shim = swiftShim(m);
+    else if (language == "fortran")
+        m.shim = fortranShim(m);
+    else if (language == "js")
+        javaScriptShim(path, m);
+    m.key = contentHash("2|" + text + m.shim + m.script).substr(0, 16); // "2": shared libraries use -Bsymbolic
     return m;
 }
 // --web: C and C++ modules compiled to wasm objects with emcc; their ports and web flags go to the
-// program's link.
+// program's link. JavaScript modules join the program's script.
 ForeignBuild buildForeignWeb(const std::vector<ForeignModule> &modules) {
     ForeignBuild build;
     auto root = fs::path(cacheDirectory("native"));
+    std::vector<const ForeignModule *> scripts;
     for (auto &m : modules) {
+        if (m.language == "js") {
+            scripts.push_back(&m);
+            continue;
+        }
         if (m.language != "c" && m.language != "cxx")
-            throw std::runtime_error(m.source + ": --web supports native imports written in C and "
-                                                "C++ only, not " + m.language);
+            throw std::runtime_error(m.source + ": --web supports native imports written in C, C++, "
+                                                "and JavaScript only, not " + languageName(m.language));
         bool cxx = m.language == "cxx";
         std::vector<std::string> ports;
         webPackageFlags(m, ports);
@@ -1447,6 +1698,7 @@ ForeignBuild buildForeignWeb(const std::vector<ForeignModule> &modules) {
         compileTool(emscriptenTool(cxx ? "em++" : "emcc"), args, cxx ? "C++" : "C", m.source);
         fs::rename(partial, output);
     }
+    buildJavaScript(scripts, build);
     return build;
 }
 ForeignBuild buildForeign(const std::vector<ForeignModule> &modules, bool shared, bool web) {
@@ -1463,8 +1715,14 @@ ForeignBuild buildForeign(const std::vector<ForeignModule> &modules, bool shared
 #endif
     // Rust modules share one crate so the standard library is linked once.
     std::string rustCrate = rustPrelude, rustKey;
-    std::vector<const ForeignModule *> rust;
+    std::vector<const ForeignModule *> rust, go;
     for (auto &m : modules) {
+        if (m.language == "js")
+            throw std::runtime_error(m.source + ": import js needs --web");
+        if (m.language == "go") {
+            go.push_back(&m);
+            continue;
+        }
         if (m.language == "rust") {
             rust.push_back(&m);
             rustCrate += m.shim;
@@ -1481,15 +1739,30 @@ ForeignBuild buildForeign(const std::vector<ForeignModule> &modules, bool shared
             build.flags.push_back("-lc");
         // Libraries named by `flywheel:` directives: a shared module links them itself; a
         // static build passes them to the program's link.
-        std::vector<std::string> compileFlags = m.compileFlags, linkFlags;
-        if (!fs::exists(output) || !shared)
+        std::vector<std::string> compileFlags, linkFlags;
+        auto compiler = std::string(FW_CXX);
+        if (!fs::exists(output) || !shared) {
+            if (m.language == "objc")
+#ifdef _WIN32
+                throw std::runtime_error("importing Objective-C needs Linux or macOS (it is not "
+                                         "supported on Windows)");
+#else
+                compiler = objcCompiler(compileFlags, linkFlags);
+#endif
             packageFlags(m, compileFlags, linkFlags);
+        }
+        compileFlags.insert(compileFlags.end(), m.compileFlags.begin(), m.compileFlags.end());
         linkFlags.insert(linkFlags.end(), m.linkFlags.begin(), m.linkFlags.end());
         if (!shared)
             for (auto &flag : linkFlags)
                 if (flag.rfind("-l", 0) != 0 ||
                     std::find(build.flags.begin(), build.flags.end(), flag) == build.flags.end())
                     build.flags.push_back(flag);
+        if (m.language == "swift" || m.language == "fortran") {
+            (m.language == "swift" ? buildSwift : buildFortran)(
+                m, directory.string(), output.string(), shared, compileFlags, linkFlags, build);
+            continue;
+        }
         if (fs::exists(output))
             continue;
         auto partial = output.string() + ".partial";
@@ -1505,8 +1778,8 @@ ForeignBuild buildForeign(const std::vector<ForeignModule> &modules, bool shared
                          "-Mroot=" + shim.string(), "-Muser=" + m.source, "-femit-bin=" + partial});
             compileTool(zig, args, "Zig", m.source);
         } else {
-            bool cxx = m.language == "cxx";
-            auto shim = directory / (cxx ? "shim.cpp" : "shim.c");
+            auto cxx = dialect(m);
+            auto shim = directory / (cxx.objc ? cxx ? "shim.mm" : "shim.m" : cxx ? "shim.cpp" : "shim.c");
             std::ofstream(shim, std::ios::binary) << m.shim;
             std::vector<std::string> args;
             auto rename = "main=fw_foreign_main_" + m.key;
@@ -1522,7 +1795,9 @@ ForeignBuild buildForeign(const std::vector<ForeignModule> &modules, bool shared
 #else
             args = {"-O2", "-fPIC", "-D" + rename,
                     "-I" + fs::path(m.source).parent_path().string()};
-            if (!cxx)
+            if (cxx.objc)
+                args.insert(args.begin(), {"-x", cxx ? "objective-c++" : "objective-c"});
+            else if (!cxx)
                 args.insert(args.begin(), {"-x", "c"});
             args.insert(args.end(), compileFlags.begin(), compileFlags.end());
             args.push_back(shim.string());
@@ -1538,10 +1813,11 @@ ForeignBuild buildForeign(const std::vector<ForeignModule> &modules, bool shared
             } else
                 args.insert(args.end(), {"-c", "-o", partial});
 #endif
-            compileTool(FW_CXX, args, cxx ? "C++" : "C", m.source);
+            compileTool(compiler, args, languageName(m.language), m.source);
         }
         fs::rename(partial, output);
     }
+    buildGo(go, shared, build);
     if (!rust.empty()) {
         rustKey = contentHash(rustCrate).substr(0, 16);
         auto directory = root / ("rust-" + rustKey);
