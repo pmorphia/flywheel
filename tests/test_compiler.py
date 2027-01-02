@@ -4303,6 +4303,34 @@ no
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(result.stdout, expected)
 
+    def test_extend(self):
+        entity = (
+            'class Base\n    var kind = "base"\n    static int made = 7\n    private int secret = 1\n'
+            '    function hello(string who) returns string\n        return "hi {who} from {self.kind}"\n'
+            '    end\nend\n'
+            'class Entity extends Base\n    var living = true\n    int count = 0\n'
+            '    function isLiving returns bool\n        return self.living\n    end\n'
+            '    function bump\n        this.count += 1\n    end\nend\n')
+        main = (
+            '# header\nextend entity.Entity\nfunction show\n    bump()\n    print count, kind, made\nend\n'
+            'print isLiving()\nshow()\ncount = 10\ncount += 5\nliving = false\n'
+            'print isLiving(), "{living} {count}"\nprint hello("bob")\n')
+        (self.root / "entity.fw").write_text(entity, encoding="utf-8")
+        self.source.write_text(main, encoding="utf-8")
+        for opt in ("-O0", "-O3"):
+            result = self.command("--run", self.source, opt)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "true\n1 base 7\nfalse false 15\nhi bob from base\n")
+        for code, message in (('extend entity.Entity\nvar living = 1\n', "collides with 'living'"),
+                              ('extend entity.Entity\nprint secret\n', "secret"),
+                              ('extend entity.Missing\n', "no exported name")):
+            self.source.write_text(code, encoding="utf-8")
+            result = self.command("--check", self.source)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(message, result.stderr)
+        self.source.write_text("var extend = 3\nprint extend\n", encoding="utf-8")
+        self.assertEqual(self.command("--run", self.source).stdout, "3\n")
+
     def test_module_errors(self):
         for name, files, expected in MODULE_ERRORS:
             with self.subTest(name=name):

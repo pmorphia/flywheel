@@ -484,7 +484,8 @@ class Navigator {
         f.wildcards = program.wildcards;
         f.privateNames = program.privateNames;
         for (auto &[alias, name] : program.imports)
-            f.globals.push_back(symbol(f, alias, "import", program.importLocations.at(alias)));
+            if (alias.find('$') == std::string::npos)
+                f.globals.push_back(symbol(f, alias, "import", program.importLocations.at(alias)));
         for (auto &fn : program.functions) {
             f.globals.push_back(symbol(f, fn.name, "function", fn.loc));
             function(f, fn, "");
@@ -813,7 +814,7 @@ class Navigator {
         for (auto keyword : {"function", "class", "struct", "interface", "enum", "var", "const", "if",
                              "unless", "else", "end", "while", "for", "in", "do", "return",
                              "match", "case", "try", "catch", "finally", "throw", "defer",
-                             "import", "public", "private", "protected", "static", "readonly",
+                             "import", "extend", "self", "public", "private", "protected", "static", "readonly",
                              "constructor", "destructor", "this", "super", "spawn", "true",
                              "false", "null", "component", "returns", "extends", "implements",
                              "and", "or", "not", "otherwise", "break", "continue", "is", "as",

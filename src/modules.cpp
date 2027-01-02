@@ -32,6 +32,9 @@ struct Unit {
     std::map<std::string, std::string> own, names, tags;
     std::map<std::string, Unit *> modules;
     std::map<std::string, std::string> builtins;
+    // Names brought in by `extend`: the global to read them from and the member, or, for a
+    // static member, its qualified name and "".
+    std::map<std::string, std::pair<std::string, std::string>> extended;
     bool html = false, svg = false;
     // Set by `<html.h1>` / `<svg.circle>`: the tag set is used, qualified, by this module.
     bool qualifiedHtml = false, qualifiedSvg = false;
@@ -80,6 +83,7 @@ bool pathImport(const std::string &name) {
     return false;
 }
 class Loader {
+    bool inMethod = false;
     fs::path root;
     std::string rootUrl; // the entry file's URL directory when it was named by URL
     // `import @name`: the nearest directory at or above the entry file with a pulley.toml, or the
@@ -338,6 +342,54 @@ class Loader {
         throw Error(e.loc, "unknown unit '" + unit + "' after " + e.args[0]->text +
                                (where.empty() ? "" : "; import " + where + ", which declares it"));
     }
+    // The public fields, methods, and static members of an extended class and its bases become
+    // names of the extending module.
+    void extend(Unit &u, const Extension &extension) {
+        auto loc = extension.loc;
+        loc.file = u.path;
+        auto module = u.modules.find(extension.alias);
+        if (module == u.modules.end())
+            throw Error(loc, "extend needs a class of a Flywheel module");
+        auto root = exported(*module->second, extension.className, loc);
+        auto find = [&](const std::string &name) -> const Class * {
+            for (auto &c : merged.classes)
+                if (c.name == name)
+                    return &c;
+            return nullptr;
+        };
+        auto *target = find(root);
+        if (!target || target->isInterface || target->isStruct || !target->typeParams.empty())
+            throw Error(loc, "extend needs a class, and '" + extension.className +
+                                 "' is not a class that can be constructed without type arguments");
+        auto object = u.own.at(extension.object);
+        std::set<std::string> added, seen;
+        auto bind = [&](const std::string &name, std::pair<std::string, std::string> value) {
+            if (!added.insert(name).second)
+                return; // overridden in a subclass
+            if (u.names.count(name) || u.program.imports.count(name) || u.extended.count(name))
+                throw Error(loc, "extend " + extension.className + " collides with '" + name +
+                                     "', which this file already has");
+            u.extended[name] = std::move(value);
+        };
+        std::vector<std::string> queue = {root};
+        for (size_t i = 0; i < queue.size(); ++i) {
+            auto *c = find(queue[i]);
+            if (!c || !seen.insert(queue[i]).second)
+                continue;
+            for (auto &field : c->fields)
+                if (!field.isPrivate && !field.isProtected)
+                    bind(field.name, {object, field.name});
+            for (auto &method : c->methods)
+                if (!method.isPrivate && !method.isProtected && method.name != "init" &&
+                    method.name[0] != '$' && method.name.rfind("operator", 0) != 0)
+                    bind(method.name, {object, method.name});
+            for (auto &[hidden, info] : merged.statics)
+                if (info.first == queue[i] && info.second != "private" &&
+                    info.second != "protected")
+                    bind(hidden.substr(hidden.rfind('$') + 1), {hidden, ""});
+            queue.insert(queue.end(), c->bases.begin(), c->bases.end());
+        }
+    }
     void expression(Unit &u, Expr &e, const std::set<std::string> &locals) {
         e.loc.file = u.path;
         if (e.kind == "unitlit")
@@ -358,6 +410,38 @@ class Loader {
                 e.args.clear();
                 return;
             }
+        }
+        // `self` is `this` inside a method, unless something is named `self`. `self.name` is
+        // `this.name`, which constructors must be able to assign.
+        auto isSelf = [&](const Expr &x) {
+            return inMethod && x.kind == "name" && x.text == "self" && !locals.count(x.text) &&
+                   !u.names.count(x.text) && !u.extended.count(x.text);
+        };
+        if (e.kind == "member" && e.args.size() == 1 && isSelf(*e.args[0]) && e.text != "init") {
+            e.kind = "inst";
+            e.args.clear();
+            return;
+        }
+        if (isSelf(e)) {
+            e.kind = "this";
+            e.text.clear();
+            return;
+        }
+        if (e.kind == "name" && !locals.count(e.text) && u.extended.count(e.text)) {
+            auto &[source, member] = u.extended.at(e.text);
+            if (member.empty())
+                e.text = source;
+            else {
+                auto object = std::make_unique<Expr>();
+                object->kind = "name";
+                object->text = source;
+                object->loc = e.loc;
+                object->span = e.span;
+                e.kind = "member";
+                e.text = member;
+                e.args.push_back(std::move(object));
+            }
+            return;
         }
         if (e.kind == "name" && !locals.count(e.text)) {
             auto nativeIt = u.builtins.find(e.text);
@@ -1079,6 +1163,8 @@ class Loader {
             for (auto &[tag, info] : family.tags)
                 u.familyTags.insert(tag);
         units_(u, add);
+        for (auto &extension : u.program.extensions)
+            extend(u, extension);
         for (auto &f : u.program.functions)
             function(u, f);
         for (auto &en : u.program.enums) {
@@ -1103,8 +1189,10 @@ class Loader {
                 if (field.value)
                     expression(u, *field.value, {});
             }
+            inMethod = true;
             for (auto &f : c.methods)
                 function(u, f);
+            inMethod = false;
             c.name = u.own.at(c.name);
         }
         for (auto &[name, e] : u.program.components) {

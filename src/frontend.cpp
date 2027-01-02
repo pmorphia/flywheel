@@ -2910,6 +2910,74 @@ Parser::Parser(std::vector<Token> t) : tokens(std::move(t)), voidComponents(ambi
             (token.kind == "markup" && token.text.rfind("<vector", 0) == 0))
             usesPrelude = true;
 }
+// `extend` followed by a dotted path that ends the line.
+std::string Parser::literalType(const Expr &value) {
+    if (value.kind == "unary" && (value.text == "-" || value.text == "+"))
+        return literalType(*value.args[0]);
+    if (value.kind == "int")
+        return "int";
+    if (value.kind == "real")
+        return "double";
+    if (value.kind == "bool" || value.kind == "char")
+        return value.kind;
+    if (value.kind == "string" || value.kind == "interpolate")
+        return "string";
+    return "";
+}
+bool Parser::extendAhead() {
+    if (!soft("extend") || peek(1).loc.line != peek().loc.line || !peek(1).spaced)
+        return false;
+    for (size_t i = 0; i + 1 < tokens.size(); ++i)
+        if ((tokens[i].text == "function" || tokens[i].text == "var" || tokens[i].text == "const") &&
+            tokens[i + 1].text == "extend")
+            return false;
+    size_t n = 1;
+    while (peek(n).text == "." || peek(n).text == ".." || peek(n).text == "@")
+        ++n;
+    if (peek(n).kind != "id")
+        return false;
+    bool dotted = n > 1;
+    for (++n; peek(n).text == "." && peek(n + 1).kind == "id"; n += 2)
+        dotted = true;
+    return dotted && (peek(n).kind == "nl" || peek(n).kind == "eof" || peek(n).text == ";");
+}
+void Parser::extension(Program &p) {
+    Extension e;
+    e.loc = take().loc;
+    std::string prefix;
+    while (peek().text == "." || peek().text == ".." || peek().text == "@")
+        prefix += take().text;
+    std::vector<std::string> parts = {identifier().text};
+    while (accept("."))
+        parts.push_back(identifier().text);
+    if (parts.size() < 2)
+        throw Error(e.loc, "extend needs a module and a class, such as `extend entity.Entity`");
+    e.className = parts.back();
+    parts.pop_back();
+    std::string module = prefix;
+    for (size_t i = 0; i < parts.size(); ++i)
+        module += (i ? "." : "") + parts[i];
+    auto index = std::to_string(p.extensions.size());
+    e.alias = "extend$" + index;
+    e.object = "extended$" + index;
+    p.imports[e.alias] = module;
+    p.importOrder.push_back(e.alias);
+    p.importLocations[e.alias] = e.loc;
+    // const extended$0 = extend$0.Class()
+    auto constructor = node("member", e.className, e.loc);
+    constructor->args.push_back(node("name", e.alias, e.loc));
+    auto call = node("call", "", e.loc);
+    call->args.push_back(std::move(constructor));
+    auto declaration = std::make_unique<Stmt>();
+    declaration->kind = "declare";
+    declaration->op = "const";
+    declaration->name = e.object;
+    declaration->loc = e.loc;
+    declaration->expr = std::move(call);
+    p.body.push_back(std::move(declaration));
+    p.extensions.push_back(std::move(e));
+    finish();
+}
 Program Parser::parse() {
     Program p;
     newlines();
@@ -2956,6 +3024,14 @@ Program Parser::parse() {
         for (auto &[name, e] : p.components) {
             (void)e;
             components.insert(name);
+        }
+        // `extend module.path.Class`, before the file's own declarations and statements. `extend`
+        // is a soft keyword: anywhere else, and in a file that declares the name, it is a name.
+        if (!hidden && !visible && decorations.empty() && extendAhead() && p.functions.empty() &&
+            p.classes.empty() && p.enums.empty() && p.components.empty() &&
+            p.body.size() == p.extensions.size()) {
+            extension(p);
+            continue;
         }
         // `public import name.*` re-exports the module's public names: importers of this
         // module see them as its own (`ap.Vec2` for vecmath's Vec2).
@@ -3517,10 +3593,19 @@ Program Parser::parse() {
                     field.isPrivate = access == "private";
                     field.isProtected = access == "protected";
                     field.readonly = readonly;
-                    field.type = type();
+                    // `var name = literal` takes its type from the literal.
+                    bool inferred = peek().text == "var" && peek().kind == "id" &&
+                                    peek(1).kind == "id" && peek(2).text == "=";
+                    if (inferred)
+                        take();
+                    else
+                        field.type = type();
                     field.name = identifier().text;
                     if (accept("="))
                         field.value = expression();
+                    if (inferred && (field.type = literalType(*field.value)).empty())
+                        throw Error(field.loc, "a var field takes its type from a literal value; "
+                                               "write the type of '" + field.name + "' instead");
                     c.fields.push_back(std::move(field));
                     finish();
                 }

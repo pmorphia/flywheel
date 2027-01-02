@@ -236,7 +236,14 @@ struct UnitConversion {
     std::string op;
     std::string amounts[3], namespaces[3], units[3];
 };
+// `extend module.Class` at the top of a file: the parser imports the module as `alias` and declares
+// `object`, an instance of the class, whose public members the loader makes names of the file.
+struct Extension {
+    std::string alias, object, className;
+    Location loc;
+};
 struct Program {
+    std::vector<Extension> extensions;
     std::vector<Function> functions;
     std::vector<Class> classes;
     std::vector<Enum> enums;
@@ -340,6 +347,9 @@ class Parser {
     bool usesPrelude = false; // names vector2/3/4 or slice, or writes a slice (see Program)
     EP subscript();          // the index of `x[...]`: an expression, or a slice `a:b:c` with parts left out
     EP callArgument();       // an argument in parentheses: an expression or `name=value`
+    static std::string literalType(const Expr &value);
+    bool extendAhead();
+    void extension(Program &p);
     bool modifierAhead();    // public/private/protected/static (soft keywords) start a declaration
     std::vector<EP> decorators(); // `memoize function f` / `register class C`: the decorators
     EP spawn();              // `spawn call`: the call on a new thread (a thread.task)

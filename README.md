@@ -2,7 +2,7 @@
 
 A C++20 compiler that turns Flywheel source into LLVM IR, native object files, and executables. Native markup and components become compiled element construction with escaped HTML serialization. Programs require neither Python nor a runtime interpreter.
 
-Flywheel is currently in its **beta** phase: version **2.42 (beta-42)** (`flywheel --version`).
+Flywheel is currently in its **beta** phase: version **2.43 (beta-43)** (`flywheel --version`).
 
 ## Why Flywheel
 
@@ -240,7 +240,7 @@ Values are reference counted (atomically only while other threads run) and freed
 
 ## Modules and errors
 
-Local `.fw` / `.fly` imports resolve first, then installed packages (`.flywheel-modules`, then the installation's `modules` directory), then library and native modules. Packages are installed by [Pulley](../pulley/README.md) (`pulley` / `ppm`) from Distrobase registries; the `flywheel` command has no package commands. Top-level declarations are public by default; `private` hides implementation names. Dependency initialization runs once, and import cycles and wildcard collisions are diagnosed. See [modules](docs/modules.md). Typed `try`/`catch`/`finally`, declared error types (`error HttpFailure(int status)`, `throw HttpFailure(503) with "down"`), errors named by strings (`throw "Name" with "message"`, `catch "Name" e`, with a warning when nothing throws the name), `assert condition "message"`, `Result<T,E>`, and typed library errors are described in [error handling](docs/errors.md). Imports also take strings, file paths, and URLs: `import "https://example.com/lib.fw"`.
+Local `.fw` / `.fly` imports resolve first, then installed packages (`.flywheel-modules`, then the installation's `modules` directory), then library and native modules. Packages are installed by [Pulley](../pulley/README.md) (`pulley` / `ppm`) from Distrobase registries; the `flywheel` command has no package commands. Top-level declarations are public by default; `private` hides implementation names. Dependency initialization runs once, and import cycles and wildcard collisions are diagnosed. See [modules](docs/modules.md). Typed `try`/`catch`/`finally`, declared error types (`error HttpFailure(int status)`, `throw HttpFailure(503) with "down"`), errors named by strings (`throw "Name" with "message"`, `catch "Name" e`, with a warning when nothing throws the name), `assert condition "message"`, `Result<T,E>`, and typed library errors are described in [error handling](docs/errors.md). Imports also take strings, file paths, and URLs: `import "https://example.com/lib.fw"`. `extend module.Class` at the top of a file makes a class's public members names of the file.
 
 ## Development and measurements
 
